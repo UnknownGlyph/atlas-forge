@@ -32,4 +32,5 @@ earcutr.workspace = true
 winit = { version = "0.30", default-features = false }
 
 [dev-dependencies]
+pollster = "0.4"
 tempfile = "3"

@@ -1973,6 +1973,7 @@ dependencies = [
  "map_io",
  "map_perf",
  "map_render",
+ "pollster 0.4.0",
  "raw-window-handle",
  "rfd",
  "serde",

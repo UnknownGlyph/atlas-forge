@@ -6,6 +6,7 @@
 //! year, and is always shown.
 
 use crate::app::App;
+use crate::label_fade::{share_inside, Name};
 use crate::view::{Tool, ViewGeom, ViewKind};
 use eframe::egui::{self, epaint::Vertex, Color32, Mesh, Pos2, Rect, RichText, Stroke, Vec2};
 use map_core::doc::LabelPlace;
@@ -165,6 +166,9 @@ struct Laid {
     /// [`quantised`]).
     galleys: Vec<(Arc<egui::Galley>, f32, f32)>,
     size: f32,
+    /// The size the name could be set at there (it fades in from the
+    /// smallest that can be read); unbounded for a placed one.
+    fitted: f32,
     colour: Color32,
     /// Outside the region of the local view being looked at.
     faded: bool,
@@ -173,31 +177,42 @@ struct Laid {
 impl App {
     /// Draw the country labels, recording where each one is for the label
     /// tool. `taken` collects their glyphs' boxes so city names keep clear.
+    /// A name comes and goes softly and, once on the map, keeps its place and
+    /// the way it was laid (`label_fade`).
     pub fn draw_country_labels(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes) {
         let editing = self.tool == Tool::Label;
+        let view = vg.kind.index();
+        let fades = &mut *self.label_fades.borrow_mut();
         let mut rects: Vec<(EntityId, Rect)> = Vec::new();
         if !self.doc.style.show_labels && !editing {
-            self.label_rects.borrow_mut()[vg.kind.index()] = rects;
+            self.label_rects.borrow_mut()[view] = rects;
             return;
         }
         let label_col = {
             let c = self.doc.style.label;
             Color32::from_rgba_unmultiplied(c[0], c[1], c[2], c[3])
         };
-        // placed labels first (they always show), then the automatic ones largest first
+        // placed labels first (they always show), then the automatic ones
+        // largest first; one on the map keeps its claim against a new one
+        // that is not a quarter larger
         let placed = self.doc.entities.iter().filter(|(_, x)| {
             x.kind == map_core::EntityKind::Country && x.layer == self.doc.active_layer
                 && x.exists_in(self.doc.year) && (editing || x.parent.is_none())
         }).filter_map(|(&id, x)| x.label.map(|place| (id, x, Some(place), self.label_cache.path(id))));
-        let automatic = self.labels.iter().filter_map(|(id, path)| {
+        let mut automatic: Vec<_> = self.labels.iter().filter_map(|(id, path)| {
             let entity = self.doc.entities.get(id)?;
-            (entity.label.is_none()).then_some((*id, entity, None, Some(path)))
-        });
+            let claim = path.fit() * if fades.shown(view, Name::Country(*id)) { 1.25 } else { 1.0 };
+            entity.label.is_none().then_some((claim, (*id, entity, None, Some(path))))
+        }).collect();
+        automatic.sort_by(|a, b| b.0.total_cmp(&a.0));
         // all laid out first, so the glyph atlas holds every glyph when
         // their places in it are read
         let mut laid: Vec<Laid> = Vec::new();
-        for (e, ent, place, path) in placed.chain(automatic) {
-            if !editing && (ent.label_hidden || (place.is_none() && path.is_some_and(|path| !line_near_view(vg, path)))) {
+        for (e, ent, place, path) in placed.chain(automatic.into_iter().map(|(_, x)| x)) {
+            // (a name wider than its line can reach into the view from beyond
+            // it: one that is showing is laid out until it has faded away)
+            let near = || fades.visible(view, Name::Country(e)) || path.is_some_and(|path| line_near_view(vg, path));
+            if !editing && (ent.label_hidden || (place.is_none() && !near())) {
                 continue;
             }
             let tier = map_core::label_type::Tier::administrative(self.doc.ancestors(e).count().saturating_sub(1));
@@ -214,7 +229,7 @@ impl App {
             if em <= 0.0 {
                 continue;
             }
-            let (line, size, spacing, len) = match place {
+            let (line, size, spacing, len, fitted) = match place {
                 Some(pl) => {
                     // as large as its automatic name would be here, times its own scale
                     let base = path.and_then(|p| Line::on(vg, p).map(|l| l.room(vg, p))).map_or(style.size, |(len, room)| (name_size(len as f64, room as f64, em as f64) as f32).clamp(MIN_PX, MAX_PX));
@@ -232,20 +247,21 @@ impl App {
                             l
                         }
                     };
-                    (line, size, 0.0, 0.0)
+                    (line, size, 0.0, 0.0, f32::INFINITY)
                 }
                 None => {
                     let Some(path) = path else { continue };
                     let Some(line) = Line::on(vg, path) else { continue };
                     let (len, room) = line.room(vg, path);
                     let fitted = name_size(len as f64, room as f64, em as f64) as f32;
-                    if fitted < MIN_FIT && !editing {
+                    // (a name that is showing is laid until it has faded away)
+                    if fitted < MIN_FIT && !editing && !fades.visible(view, Name::Country(e)) {
                         continue;
                     }
                     let size = fitted.clamp(MIN_PX, MAX_PX);
                     // a long line: the letters spread along it
                     let spacing = name_spacing(len as f64, (em * size) as f64, size as f64, name.chars().count()) as f32;
-                    (line, size, spacing, len)
+                    (line, size, spacing, len, fitted)
                 }
             };
             // (an automatic name may also be set closer, or a little smaller,
@@ -275,7 +291,7 @@ impl App {
                     (galley, slack, scale)
                 })
                 .collect();
-            laid.push(Laid { e, place, line, galleys, size, colour, faded: outside });
+            laid.push(Laid { e, place, line, galleys, size, fitted, colour, faded: outside });
         }
         let atlas = painter.ctx().fonts(|f| f.font_image_size());
         if self.label_atlas.replace(atlas) != atlas {
@@ -295,31 +311,39 @@ impl App {
                 .filter_map(|(_, x)| x.pos.and_then(|p| vg.to_screen(p)))
                 .map(|p| Rect::from_center_size(p, Vec2::splat(9.0))));
         }
-        for Laid { e, place, line, galleys, size, colour, faded } in laid {
+        for Laid { e, place, line, galleys, size, fitted, colour, faded } in laid {
+            let name_key = Name::Country(e);
             let smooth = (size * 0.5).max(2.0);
-            // where it is meant to be, else slid along its line off the city
-            // dots, else set closer and slid
+            // where it is meant to be (the way it was laid before first), else
+            // slid along its line off the city dots, else set closer and slid
+            let mut tries: Vec<(u8, &Arc<egui::Galley>, f32, f32)> = galleys.iter().enumerate()
+                .flat_map(|(i, (g, slack, scale))| [0.0, 0.5, -0.5, 1.0, -1.0].iter().enumerate().map(move |(j, k)| ((i * 5 + j) as u8, g, *k * *slack, *scale)))
+                .collect();
+            if let Some(i) = fades.way(view, name_key).and_then(|w| tries.iter().position(|t| t.0 == w)) {
+                let first = tries.remove(i);
+                tries.insert(0, first);
+            }
             let mut found = None;
-            let tries = galleys.iter().flat_map(|(g, slack, scale)| [0.0, 0.5, -0.5, 1.0, -1.0].map(|k| (g.clone(), k * slack, *scale)));
-            for (galley, shift, scale) in tries {
-                let Some(mesh) = bend(&galley, scale, uv, colour, |x, y| line.place(vg, x + shift, y, smooth)) else { continue };
+            for (way, galley, shift, scale) in tries {
+                let Some(mesh) = bend(galley, scale, uv, colour, |x, y| line.place(vg, x + shift, y, smooth)) else { continue };
                 let boxes = glyph_boxes(&mesh, 1.5);
                 // (a dot in the gap between two letters is on the name too)
                 let clear = !boxes.windows(2).map(|w| w[0].union(w[1])).chain(boxes.first().copied())
                     .any(|span| dots.intersects(span));
                 if found.is_none() || clear {
-                    found = Some((mesh, boxes, shift, galley, scale));
+                    found = Some((mesh, boxes, shift, galley.clone(), scale, way));
                 }
                 if clear {
                     break;
                 }
             }
-            let Some((mesh, boxes, shift, galley, scale)) = found else { continue };
+            let Some((mut mesh, boxes, shift, galley, scale, way)) = found else { continue };
             let at = |x: f32, y: f32| line.place(vg, x + shift, y, smooth);
             if mesh.vertices.is_empty() {
                 continue;
             }
             let all = boxes.iter().fold(Rect::NOTHING, |a, b| a.union(*b));
+            let mut wanted = true;
             if place.is_none() && !editing {
                 // on the globe: not when seen so slantwise it cannot be read
                 if matches!(line, Line::Globe { .. }) {
@@ -328,20 +352,31 @@ impl App {
                         (Some(a), Some(b), Some(c), Some(d)) => (b - a).length() < along * 0.55 || (c - d).length() < size * 0.55,
                         _ => true,
                     };
-                    if squeezed {
-                        continue;
-                    }
+                    wanted = !squeezed;
                 }
-                if !vg.rect.contains_rect(all) || boxes.iter().any(|g| taken.intersects(*g)) {
-                    continue;
-                }
+                // (most of it in the view: one at the edge is cut off there
+                // rather than come and go; it keeps clear of the others)
+                wanted = wanted && share_inside(all, vg.rect) >= 0.4 && !boxes.iter().any(|g| taken.intersects(*g)) && fitted >= MIN_FIT;
             }
-            taken.extend(boxes.iter().copied());
-            rects.push((e, all));
+            let strength = if editing || place.is_some() { 1.0 } else { ((fitted - MIN_FIT) / 1.5).clamp(0.0, 1.0) };
+            let opacity = fades.offer(view, name_key, if wanted { strength } else { 0.0 }, editing);
+            if wanted {
+                fades.set_way(view, name_key, way);
+                taken.extend(boxes.iter().copied());
+                rects.push((e, all));
+            }
+            if opacity < 0.01 {
+                continue;
+            }
             // a soft white halo, then the name
             // white behind dark names, dark behind light ones (a dark theme)
             let h = map_core::doc::halo_for(self.doc.style.label);
-            let halo = Color32::from_rgba_unmultiplied(h[0], h[1], h[2], if faded { 60 } else { 150 });
+            let halo = Color32::from_rgba_unmultiplied(h[0], h[1], h[2], if faded { 60 } else { 150 }).gamma_multiply(opacity);
+            if opacity < 1.0 {
+                for vertex in &mut mesh.vertices {
+                    vertex.color = vertex.color.gamma_multiply(opacity);
+                }
+            }
             painter.extend((0..8).map(|i| {
                 let a = i as f32 * std::f32::consts::TAU / 8.0;
                 let o = Vec2::new(a.cos(), a.sin()) * 1.4;
@@ -359,7 +394,10 @@ impl App {
                 painter.rect_stroke(all, 2.0, Stroke::new(if strong { 2.0 } else { 0.8 }, col), egui::StrokeKind::Outside);
             }
         }
-        self.label_rects.borrow_mut()[vg.kind.index()] = rects;
+        if fades.moving() {
+            painter.ctx().request_repaint();
+        }
+        self.label_rects.borrow_mut()[view] = rects;
     }
 
     /// The label tool: drag a label to place it, click one to select its country.

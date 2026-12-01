@@ -5,7 +5,7 @@ use glam::{DMat4, DVec3, DVec4};
 use map_core::geom::{self, LonLat};
 use map_core::projection::{self, Projection};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera2D {
     pub proj: Projection,
     /// Central meridian (degrees). Changing it moves the seam.
@@ -95,7 +95,7 @@ fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
     )
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobeCamera {
     pub center_lon: f64,
     pub center_lat: f64,
@@ -175,6 +175,27 @@ impl GlobeCamera {
     pub fn zoom(&mut self, factor: f64) {
         self.dist = (1.0 + (self.dist - 1.0) / factor).clamp(1.02, 12.0);
     }
+
+    /// Zoom by `factor` with the surface point under the screen offset `d`
+    /// (px from the view's centre, y down) staying under it, like a flat map
+    /// zoomed about the cursor; about the globe's centre when `d` is off it.
+    pub fn zoom_at(&mut self, d: [f64; 2], factor: f64, w: f64, h: f64) {
+        let Some(at) = self.pick(d, w, h) else {
+            self.zoom(factor);
+            return;
+        };
+        self.zoom(factor);
+        // (a drag moves what is near the middle by as many pixels, less so
+        // further out: a few turns of the globe bring the point back)
+        for _ in 0..6 {
+            let Some(now) = self.project(at, w, h) else { return };
+            let off = [d[0] - now[0], d[1] - now[1]];
+            if off[0].hypot(off[1]) < 0.05 {
+                return;
+            }
+            self.rotate_px(off, w, h);
+        }
+    }
 }
 
 impl GlobeProjection {
@@ -226,6 +247,28 @@ mod tests {
         assert!((back.lon - 35.0).abs() < 1e-6 && (back.lat - 12.0).abs() < 1e-6);
         assert!(cam.project(LonLat::new(-150.0, -10.0), w, h).is_none());
     }
+    #[test]
+    fn globe_zoom_keeps_the_point_under_the_cursor() {
+        let (w, h) = (1000.0, 700.0);
+        for (lon, lat, dist) in [(30.0, 10.0, 3.2), (-120.0, 48.0, 2.4), (170.0, -35.0, 1.8)] {
+            for d in [[0.0, 0.0], [120.0, -60.0], [-150.0, 90.0], [60.0, 130.0]] {
+                let mut cam = GlobeCamera { center_lon: lon, center_lat: lat, dist, ..Default::default() };
+                let at = cam.pick(d, w, h).expect("on the globe");
+                for factor in [1.08, 1.5, 0.7] {
+                    cam.zoom_at(d, factor, w, h);
+                    let p = cam.project(at, w, h).expect("still visible");
+                    assert!((p[0] - d[0]).hypot(p[1] - d[1]) < 0.5, "{lon},{lat} at {d:?} x{factor}: {p:?}");
+                }
+            }
+        }
+        // off the globe (a corner of the view): about its centre
+        let mut cam = GlobeCamera { center_lon: 10.0, center_lat: 5.0, dist: 3.5, ..Default::default() };
+        let far = [490.0, 340.0];
+        assert!(cam.pick(far, w, h).is_none());
+        cam.zoom_at(far, 1.4, w, h);
+        assert!((cam.center_lon - 10.0).abs() < 1e-9 && (cam.center_lat - 5.0).abs() < 1e-9 && cam.dist < 3.5);
+    }
+
     #[test]
     fn camera2d_roundtrip() {
         let mut cam = Camera2D::new(Projection::EqualEarth);

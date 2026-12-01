@@ -3,6 +3,7 @@
 //! either view.
 
 use crate::app::App;
+use crate::label_fade::Name;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use map_core::geom::{self, LonLat};
@@ -297,6 +298,9 @@ impl GlobeInertia {
     }
 }
 
+/// The zoom of one point of wheel travel (40 points a notch: about 17 %).
+const WHEEL_ZOOM: f64 = 0.004;
+
 struct MapCallback(
     FrameData, Option<(map_perf::Trace, Option<u64>)>, ViewKind, Option<map_render::gpu::GlassPatch>,
 );
@@ -342,6 +346,69 @@ impl egui_wgpu::CallbackTrait for MapCallback {
 }
 
 impl App {
+    /// Zooming with the wheel, a trackpad or a pinch, with the pointer at the
+    /// offset `at` (px from the view's centre): turns of a mouse wheel go
+    /// through the spring, a trackpad's own smooth steps straight to the
+    /// camera. Whether the globe moved.
+    fn zoom_input(&mut self, ui: &egui::Ui, kind: ViewKind, at: [f64; 2], size: Vec2) -> bool {
+        let (wheel, pad, pinch) = ui.input(|i| {
+            let (mut wheel, mut pad) = (0.0f64, 0.0f64);
+            for e in &i.events {
+                let egui::Event::MouseWheel { unit, delta, source, modifiers, .. } = e else { continue };
+                // (with Ctrl it is a zoom gesture, which egui hands over below)
+                if modifiers.ctrl || modifiers.command {
+                    continue;
+                }
+                let points = f64::from(match unit {
+                    egui::MouseWheelUnit::Line => delta.y * 40.0,
+                    egui::MouseWheelUnit::Point => delta.y,
+                    egui::MouseWheelUnit::Page => delta.y * i.viewport_rect().height(),
+                });
+                let smooth = match source {
+                    egui::MouseWheelSource::Trackpad | egui::MouseWheelSource::Momentum => true,
+                    _ => matches!(unit, egui::MouseWheelUnit::Point) && points.abs() < 8.0,
+                };
+                if smooth {
+                    pad += points;
+                } else {
+                    wheel += points;
+                }
+            }
+            (wheel, pad, f64::from(i.zoom_delta()))
+        });
+        let direct = (pad * 0.0025).exp() * pinch;
+        if wheel == 0.0 && direct == 1.0 {
+            return false;
+        }
+        self.fit_flight = false;
+        // (a zoom of one's own ends a flight, whichever way it is made)
+        self.motion.cancel_flight(kind);
+        match kind {
+            ViewKind::Flat => {
+                if direct != 1.0 {
+                    self.cam2d.zoom_at(at, direct);
+                    self.motion.seen_flat(&self.cam2d);
+                }
+                if wheel != 0.0 {
+                    self.motion.zoom_flat((wheel * WHEEL_ZOOM).exp(), at);
+                }
+                self.nav_touched = true;
+                false
+            }
+            ViewKind::Globe => {
+                self.globe_inertia.stop();
+                if direct != 1.0 {
+                    self.globe.zoom_at(at, direct, f64::from(size.x), f64::from(size.y));
+                    self.motion.seen_globe(&self.globe);
+                }
+                if wheel != 0.0 {
+                    self.motion.zoom_globe((wheel * WHEEL_ZOOM).exp(), at);
+                }
+                true
+            }
+        }
+    }
+
     fn line_styles(&self, ppp: f32, detail: crate::map_detail::Detail) -> [LineStyle; map_render::gpu::LINE_CLASSES] {
         let s = &self.doc.style;
         let ls = |c: [u8; 4], w: f32| LineStyle { color: rgba(c), width: w * ppp };
@@ -405,7 +472,16 @@ impl App {
             } else {
                 self.cam2d.proj.bounds()
             };
-            self.cam2d.fit_bounds(rect.width() as f64, rect.height() as f64, bounds);
+            let mut whole = self.cam2d;
+            whole.fit_bounds(rect.width() as f64, rect.height() as f64, bounds);
+            if std::mem::take(&mut self.fit_smoothly) {
+                let now = ui.input(|i| i.time);
+                self.motion.fly_flat(&self.cam2d, whole.center, whole.zoom, f64::from(rect.width()), now);
+                self.fit_flight = true;
+            } else {
+                self.cam2d = whole;
+                self.fit_flight = false;
+            }
             self.nav_touched = false;
             if self.doc.paper.is_some() || self.layout == crate::app::Layout::Flat || self.layout == crate::app::Layout::Split {
                 self.fit_pending = false;
@@ -413,27 +489,34 @@ impl App {
         }
         if self.fit_pending && self.layout == crate::app::Layout::Globe {
             self.fit_pending = false;
+            self.fit_smoothly = false;
         }
         let mut vg = ViewGeom::new(kind, rect, self.cam2d, self.globe);
+        // (turned by hand or coasting; zooming alone is `globe_zooming`)
         let mut globe_moving = false;
+        let mut globe_zooming = false;
 
-        // navigation
+        // navigation: turns of the wheel and the zoom buttons are paid off
+        // smoothly, and a flight goes on (`zoom_motion`)
         if resp.hovered() {
-            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-            if scroll != 0.0 {
-                let f = (scroll as f64 * 0.002).exp();
-                match kind {
-                    ViewKind::Flat => {
-                        let p = resp.hover_pos().unwrap_or(rect.center());
-                        self.cam2d.zoom_at(vg.d(p), f);
-                        self.nav_touched = true;
-                    }
-                    ViewKind::Globe => {
-                        self.globe_inertia.stop();
-                        self.globe.zoom(f);
-                        globe_moving = true;
-                    },
+            let at = vg.d(resp.hover_pos().unwrap_or(rect.center()));
+            globe_zooming |= self.zoom_input(ui, kind, at, rect.size());
+        }
+        {
+            let (now, dt) = ui.input(|i| (i.time, f64::from(i.stable_dt)));
+            let moving = match kind {
+                ViewKind::Flat => {
+                    let moving = self.motion.advance_flat(&mut self.cam2d, f64::from(rect.width()), now, dt);
+                    // (a flight to the whole map leaves it fitting the window)
+                    self.fit_flight &= moving;
+                    self.nav_touched |= moving && !self.fit_flight;
+                    moving
                 }
+                ViewKind::Globe => self.motion.advance_globe(&mut self.globe, [f64::from(rect.width()), f64::from(rect.height())], now, dt),
+            };
+            if moving {
+                globe_zooming |= kind == ViewKind::Globe;
+                ui.ctx().request_repaint();
             }
         }
         // a drag on the selected river, route or area moves it instead of the map
@@ -454,6 +537,8 @@ impl App {
             self.globe_inertia.dragging = nav;
         }
         if nav || globe_release {
+            // (grabbing the map ends a flight, not the zoom a wheel owes)
+            self.motion.cancel_flight(kind);
             let d = if globe_release { ui.input(|i| i.pointer.delta()) } else { resp.drag_delta() };
             match kind {
                 ViewKind::Flat => {
@@ -482,6 +567,11 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        // (the panning, the coasting and the trackpad's own zooming of this frame)
+        match kind {
+            ViewKind::Flat => self.motion.seen_flat(&self.cam2d),
+            ViewKind::Globe => self.motion.seen_globe(&self.globe),
+        }
         vg = ViewGeom::new(kind, rect, self.cam2d, self.globe);
         vg.paper = self.doc.paper;
 
@@ -498,9 +588,9 @@ impl App {
             if resp.clicked_by(egui::PointerButton::Primary) {
                 if let Some(point) = hover_ll { self.climate_pick(point); }
             }
-        } else if globe_moving && self.pending.is_none() {
+        } else if (globe_moving || globe_zooming) && self.pending.is_none() {
             // Picking successively exposed faces would rebuild their hover
-            // outlines while the user is only rotating the camera.
+            // outlines while the user is only moving the camera.
             self.hover_face = None;
         } else if !self.space_pan {
             if self.land_move.active {
@@ -518,7 +608,11 @@ impl App {
         let ppp = ui.ctx().pixels_per_point();
         let (w, h) = (rect.width() * ppp, rect.height() * ppp);
         let dense_globe = kind == ViewKind::Globe && (self.scene.vertex_count() >= 420_000 || self.scene.line_count() >= 100_000);
+        // turning a big globe moves every name each frame; only then does it
+        // show plain ones (a zoom moves them all too, but it is over in a
+        // moment, and names coming and going is what it must not do)
         let light_overlays = dense_globe && globe_moving && self.pending.is_none();
+        globe_moving |= globe_zooming;
         let globe_detail = if dense_globe && self.pending.is_none() && globe_raster_zoom(self.globe.px_per_rad(w as f64, h as f64)) {
             self.globe_inertia.detail(ui.ctx(), (self.scene.geometry_gen, self.scene.color_gen, self.glow.0), globe_moving)
         } else {
@@ -571,10 +665,18 @@ impl App {
         self.draw_land_move(&painter, &vg);
         self.draw_geographic_guides(&painter, &vg);
         let t_ov = std::time::Instant::now();
-        if light_overlays {
-            self.draw_globe_navigation(&painter, &vg);
+        // the names of a dense globe, from along the land to plain ones while
+        // it moves and back, each over a seventh of a second
+        let plain = ui.ctx().animate_bool_with_time(egui::Id::unique(("globe-plain-names", kind as u32)), light_overlays, 0.14);
+        if plain > 0.0 {
+            self.draw_globe_navigation(&painter, &vg, plain);
+        }
+        if plain >= 1.0 {
+            // nothing more: the rest is too dear to draw while it turns
         } else {
-            self.draw_overlays(&painter, &vg, if globe_moving { None } else { hover_ll });
+            let mut faded = painter.clone();
+            faded.multiply_opacity(1.0 - plain);
+            self.draw_overlays(&faded, &vg, if globe_moving { None } else { hover_ll });
             self.draw_selection(&painter, &vg);
             self.draw_reshape(&painter, &vg);
             self.draw_river_marks(&painter, &vg, hover_ll);
@@ -606,14 +708,16 @@ impl App {
         }
     }
 
-    fn draw_globe_navigation(&self, painter: &egui::Painter, vg: &ViewGeom) {
+    /// The names a dense globe shows while it moves (`strength`: how far it
+    /// has taken over from the names laid along the land).
+    fn draw_globe_navigation(&self, painter: &egui::Painter, vg: &ViewGeom, strength: f32) {
         // Keep the map readable without recomputing curved labels or
         // projecting every detailed feature while the camera moves.
         if self.doc.style.show_labels {
             let [r, g, b, a] = self.doc.style.label;
-            let ink = Color32::from_rgba_unmultiplied(r, g, b, a);
+            let ink = Color32::from_rgba_unmultiplied(r, g, b, a).gamma_multiply(strength);
             let shade = map_core::doc::halo_for(self.doc.style.label)[0];
-            let backdrop = Color32::from_rgba_unmultiplied(shade, shade, shade, 145);
+            let halo = Color32::from_rgba_unmultiplied(shade, shade, shade, 150).gamma_multiply(strength);
             let style = self.doc.style.label_type(map_core::label_type::Tier::Country);
             let font = egui::FontId::new(13.0, self.font_family(style.font, style.bold));
             let mut taken: Vec<Rect> = Vec::new();
@@ -625,15 +729,20 @@ impl App {
                 if taken.iter().any(|r| r.intersects(area)) {
                     continue;
                 }
-                painter.rect_filled(area, 2.0, backdrop);
-                painter.galley(center - galley.size() * 0.5, galley, ink);
+                let pos = center - galley.size() * 0.5;
+                for offset in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                    painter.add(egui::epaint::TextShape::new(pos + offset, galley.clone(), ink).with_override_text_color(halo));
+                }
+                painter.galley(pos, galley, ink);
                 taken.push(area);
                 if taken.len() >= 40 {
                     break;
                 }
             }
         }
-        self.draw_furniture(painter, vg);
+        if strength >= 0.99 {
+            self.draw_furniture(painter, vg);
+        }
     }
 
     fn tool_input(&mut self, resp: &egui::Response, vg: &ViewGeom, ll: Option<LonLat>) {
@@ -868,6 +977,7 @@ impl App {
         let rect = vg.rect;
         let style = &self.doc.style;
         // country labels: placed ones, then automatic ones avoiding each other
+        self.label_fades.borrow_mut().begin(vg.kind.index(), painter.ctx().input(|i| i.stable_dt));
         let mut taken = crate::label_boxes::LabelBoxes::default();
         let t_a = std::time::Instant::now();
         // drawn features, layer by layer: those in no layer first, then
@@ -900,28 +1010,48 @@ impl App {
             eprintln!("PARTS features {:.2} line_names {:.2} countries {:.2}", t_features, t_lines, t_b.elapsed().as_secs_f32() * 1000.0);
         }
         if style.show_cities {
-            for (id, e) in self.doc.entities.iter() {
-                let (EntityKind::City, Some(p)) = (e.kind, e.pos) else { continue };
-                if !e.exists_in(self.doc.year) || !self.city_shown(*id, detail) {
-                    continue;
-                }
-                let Some(s) = vg.to_screen(p) else { continue };
-                if !rect.contains(s) {
-                    continue;
-                }
-                let capital = self.detail_cache.city_rank(*id) == 0;
-                painter.circle(s, if capital { 4.5 } else { 3.5 }, Color32::from_gray(40), Stroke::new(1.2, Color32::WHITE));
-                let tier = if capital { map_core::label_type::Tier::Capital } else { map_core::label_type::Tier::City };
+            // (those coming in with their rank are faint and small at first)
+            let view = vg.kind.index();
+            let fades = &mut *self.label_fades.borrow_mut();
+            let mut cities: Vec<(usize, map_core::EntityId, &map_core::Entity, Pos2, f32)> = self.doc.entities.iter()
+                .filter_map(|(id, e)| {
+                    let (EntityKind::City, Some(p)) = (e.kind, e.pos) else { return None };
+                    if !e.exists_in(self.doc.year) {
+                        return None;
+                    }
+                    let opacity = self.city_opacity(*id, detail);
+                    let s = vg.to_screen(p)?;
+                    (opacity > 0.01 && rect.contains(s)).then(|| (self.detail_cache.city_rank(*id), *id, e, s, opacity))
+                })
+                .collect();
+            cities.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(fades.shown(view, Name::City(b.1)).cmp(&fades.shown(view, Name::City(a.1))))
+                    .then(a.1.cmp(&b.1))
+            });
+            for (rank, _, _, s, opacity) in &cities {
+                let (capital, k) = (*rank == 0, 0.7 + 0.3 * opacity);
+                painter.circle(*s, if capital { 4.5 } else { 3.5 } * k, Color32::from_gray(40).gamma_multiply(*opacity), Stroke::new(1.2 * k, Color32::WHITE.gamma_multiply(*opacity)));
+            }
+            for (rank, id, e, s, opacity) in cities {
+                let tier = if rank == 0 { map_core::label_type::Tier::Capital } else { map_core::label_type::Tier::City };
                 let design = style.label_type(tier);
-                let font = egui::FontId::new(design.size, self.font_family(design.font, design.bold));
+                let font = egui::FontId::new(design.size * detail.growth(rank), self.font_family(design.font, design.bold));
                 let lc = style.label;
                 let ink = if map_core::doc::halo_for(lc) == [255, 255, 255, 255] { Color32::from_gray(25) } else { Color32::from_rgb(lc[0], lc[1], lc[2]) };
                 let galley = painter.layout_no_wrap(e.name.clone(), font, ink);
                 let r = Rect::from_min_size(s + Vec2::new(6.0, -galley.size().y * 0.5), galley.size()).expand(1.0);
-                if !taken.intersects(r) {
-                    painter.galley(r.min + Vec2::splat(1.0), galley, ink);
+                let wanted = !taken.intersects(r);
+                let alpha = fades.offer(view, Name::City(id), if wanted { opacity } else { 0.0 }, false);
+                if wanted {
                     taken.push(r);
                 }
+                if alpha > 0.01 {
+                    painter.add(egui::epaint::TextShape::new(r.min + Vec2::splat(1.0), galley, ink).with_override_text_color(ink.gamma_multiply(alpha)));
+                }
+            }
+            if fades.moving() {
+                painter.ctx().request_repaint();
             }
         }
         // the scale bar and north arrow

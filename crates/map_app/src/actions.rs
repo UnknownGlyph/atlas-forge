@@ -327,22 +327,28 @@ impl App {
     }
 
     /// Fill the flat view with the selection and turn the globe to it.
-    fn zoom_to_selection(&mut self) {
+    /// (`smoothly`: fly there, not in one jump).
+    fn zoom_to_selection(&mut self, smoothly: bool) {
         let pts = self.selection_points();
         if pts.is_empty() {
             return;
         }
+        self.motion.stop();
         let cam = &mut self.cam2d;
         let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for p in &pts {
             let q = cam.proj.forward_deg(geom::wrap_lon(p.lon - cam.lon0), p.lat);
             b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
         }
-        cam.center = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        let to = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
         let (w, h) = (self.last_flat_rect.width() as f64, self.last_flat_rect.height() as f64);
         let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-        if bw > 1e-9 || bh > 1e-9 {
-            cam.zoom = ((w / bw.max(1e-9)).min(h / bh.max(1e-9)) * 0.8).clamp(10.0, 5.0e7);
+        let zoom = if bw > 1e-9 || bh > 1e-9 { ((w / bw.max(1e-9)).min(h / bh.max(1e-9)) * 0.8).clamp(10.0, 5.0e7) } else { cam.zoom };
+        if smoothly && w > 1.0 {
+            self.motion.fly_flat(&self.cam2d, to, zoom, w, self.time);
+        } else {
+            self.cam2d.center = to;
+            self.cam2d.zoom = zoom;
         }
         // the globe looks at the middle of it (points near the seam: by vectors)
         let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
@@ -353,8 +359,17 @@ impl App {
             z += la.sin();
         }
         if x != 0.0 || y != 0.0 {
-            self.globe.center_lon = y.atan2(x).to_degrees();
-            self.globe.center_lat = z.atan2(x.hypot(y)).to_degrees().clamp(-89.0, 89.0);
+            let to = map_render::camera::GlobeCamera {
+                center_lon: y.atan2(x).to_degrees(),
+                center_lat: z.atan2(x.hypot(y)).to_degrees().clamp(-89.0, 89.0),
+                ..self.globe
+            };
+            if smoothly {
+                self.globe_inertia.stop();
+                self.motion.fly_globe(&self.globe, to, self.time);
+            } else {
+                self.globe = to;
+            }
         }
         self.nav_touched = true;
     }
@@ -450,7 +465,7 @@ impl App {
                         self.selected = self.doc.entity_by_code("YY");
                         self.cam2d.proj = map_core::projection::Projection::Equirectangular;
                         self.cam2d.lon0 = 129.0;
-                        self.zoom_to_selection();
+                        self.zoom_to_selection(false);
                         self.fit_pending = false;
                         self.globe.dist = 1.8;
                         self.tutorial.open = false;
@@ -533,6 +548,7 @@ impl App {
                 } else {
                     self.globe_inertia.stop();
                     self.fit_pending = true;
+                    self.fit_smoothly = true;
                 }
             },
             Act::ZoomIn => self.zoom_views(1.25),
@@ -545,7 +561,7 @@ impl App {
             Act::Replay => self.replay.open = true,
             Act::ExitFocus => self.exit_focus(),
             Act::Prefs => self.prefs_open = true,
-            Act::ZoomSelection => self.zoom_to_selection(),
+            Act::ZoomSelection => self.zoom_to_selection(true),
             Act::Tool(t) => self.set_tool(t),
             Act::Timeline => {
                 let on = self.doc.year.is_none();

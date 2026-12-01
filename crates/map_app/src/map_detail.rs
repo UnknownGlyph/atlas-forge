@@ -1,5 +1,6 @@
 //! Scale-dependent visibility for the two editing views.
 use crate::app::App;
+use crate::label_fade::{share_inside, Name};
 use crate::view::{Tool, ViewGeom, ViewKind};
 use eframe::egui::{self, Color32, Rect, Vec2};
 use map_core::{Document, EntityId, EntityKind, FaceId, LonLat, BACKGROUND};
@@ -10,7 +11,10 @@ use std::sync::Arc;
 pub(crate) struct Detail(f64);
 
 impl Detail {
-    const THRESHOLDS: [f64; 4] = [1.8, 3.5, 6.0, 10.0];
+    /// Where each rank begins to show (times the whole map's fitting zoom).
+    const THRESHOLDS: [f64; 4] = [1.6, 3.2, 5.5, 9.2];
+    /// A rank is fully there this much further in (most of a zoom level).
+    const RAMP: f64 = 0.6;
 
     fn in_view(view: &ViewGeom, enabled: bool) -> Self {
         if !enabled {
@@ -41,7 +45,18 @@ impl Detail {
             return 1.0;
         }
         let threshold = Self::THRESHOLDS[(rank - 1).min(Self::THRESHOLDS.len() - 1)];
-        ((self.0 / threshold - 1.0) / 0.25).clamp(0.0, 1.0) as f32
+        ((self.0 / threshold - 1.0) / Self::RAMP).clamp(0.0, 1.0) as f32
+    }
+
+    /// How large a name of a rank is, against its size: it comes in a little
+    /// smaller and grows as the map is zoomed in past where it began to show.
+    pub fn growth(self, rank: usize) -> f32 {
+        if rank == 0 || !self.0.is_finite() {
+            return 1.0;
+        }
+        let threshold = Self::THRESHOLDS[(rank - 1).min(Self::THRESHOLDS.len() - 1)];
+        let past = (self.0 / threshold).max(1.0).ln() / 4.0f64.ln();
+        (0.92 + 0.2 * past.min(1.0)) as f32
     }
 
     pub fn owner(self, doc: &Document, leaf: EntityId) -> EntityId {
@@ -175,6 +190,32 @@ impl App {
                 || detail.visible(self.detail_cache.city_rank(id)))
     }
 
+    /// How strongly a city's dot and name show: a capital always, the
+    /// rest from where their unit's rank comes in.
+    pub(crate) fn city_opacity(&self, id: EntityId, detail: Detail) -> f32 {
+        if !self.doc.style.show_cities {
+            return 0.0;
+        }
+        if self.tool == Tool::City || self.selected == Some(id) {
+            return 1.0;
+        }
+        detail.opacity(self.detail_cache.city_rank(id))
+    }
+
+    /// How strongly a plain route shows (arrows, broad arrows, what is being
+    /// edited or selected, and rivers always; the rest from the second rank).
+    pub(crate) fn line_opacity(&self, id: map_core::doc::LineId, line: &map_core::doc::LineFeature, detail: Detail) -> f32 {
+        if line.route.is_none_or(|s| s.arrow || s.broad)
+            || matches!(self.tool, Tool::River | Tool::Pen)
+            || self.selected_river == Some(id)
+            || self.picked.contains(&map_core::features::FeatureRef::Route(id))
+        {
+            1.0
+        } else {
+            detail.opacity(2)
+        }
+    }
+
     pub(crate) fn line_shown(
         &self,
         id: map_core::doc::LineId,
@@ -203,31 +244,39 @@ impl App {
         let [r, g, b, a] = self.doc.style.label;
         let ink = Color32::from_rgba_unmultiplied(r, g, b, a);
         let halo = map_core::doc::halo_for(self.doc.style.label)[0];
-        for region in &self.detail_cache.regions {
-            let opacity = detail.opacity(region.rank);
-            if opacity == 0.0 {
-                continue;
-            }
+        let view = vg.kind.index();
+        let fades = &mut *self.label_fades.borrow_mut();
+        // within a rank, what is on the map already keeps its place
+        let mut offered: Vec<&Region> = self.detail_cache.regions.iter().filter(|r| detail.opacity(r.rank) > 0.0).collect();
+        offered.sort_by(|a, b| {
+            a.rank
+                .cmp(&b.rank)
+                .then(fades.shown(view, Name::Region(b.id)).cmp(&fades.shown(view, Name::Region(a.id))))
+                .then(b.size.total_cmp(&a.size))
+                .then(a.id.cmp(&b.id))
+        });
+        for region in offered {
             let Some(entity) = self.doc.entities.get(&region.id) else {
                 continue;
             };
             if entity.label_hidden || (self.tool == Tool::Label && entity.label.is_some()) {
                 continue;
             }
-            let Some(at) = vg
-                .to_screen(entity.label.map_or(region.at, |label| label.at))
-                .filter(|point| vg.rect.contains(*point))
-            else {
+            let Some(at) = vg.to_screen(entity.label.map_or(region.at, |label| label.at)) else {
                 continue;
             };
             let tier = map_core::label_type::Tier::administrative(region.rank);
             let style = self.doc.style.label_type(tier);
-            let scale = entity.label.map_or(1.0, |p| p.scale).clamp(0.55, 1.8);
+            let scale = entity.label.map_or(1.0, |p| p.scale).clamp(0.55, 1.8) * detail.growth(region.rank);
             let font = egui::FontId::new(style.size * scale, self.font_family(style.font, style.bold));
-            let text =
-                painter.layout_no_wrap(entity.name.clone(), font, ink.gamma_multiply(opacity));
+            let text = painter.layout_no_wrap(entity.name.clone(), font, ink);
             let area = Rect::from_center_size(at, text.size()).expand(2.0);
-            if !vg.rect.contains_rect(area) || taken.intersects(area) {
+            let wanted = share_inside(area, vg.rect) >= 0.5 && !taken.intersects(area);
+            let opacity = fades.offer(view, Name::Region(region.id), if wanted { detail.opacity(region.rank) } else { 0.0 }, false);
+            if wanted {
+                taken.push(area);
+            }
+            if opacity < 0.01 {
                 continue;
             }
             let pos = at - text.size() * 0.5;
@@ -238,8 +287,10 @@ impl App {
                         .with_override_text_color(shade),
                 );
             }
-            painter.galley(pos, text, ink);
-            taken.push(area);
+            painter.add(egui::epaint::TextShape::new(pos, text, ink).with_override_text_color(ink.gamma_multiply(opacity)));
+        }
+        if fades.moving() {
+            painter.ctx().request_repaint();
         }
     }
 }
@@ -260,10 +311,23 @@ mod tests {
             (2.2, province),
             (4.2, district),
             (7.2, town),
+            (9.0, town),
         ] {
             assert_eq!(Detail(zoom).owner(&doc, town), expected);
         }
         assert_eq!(Detail(f64::INFINITY).owner(&doc, town), town);
         assert!(Detail(1.9).opacity(1) > 0.0 && !Detail(1.9).visible(1));
+        // a rank comes in over most of a zoom level, with no step anywhere
+        let mut last = 0.0;
+        for i in 0..400 {
+            let zoom = 1.0 + i as f64 * 0.02;
+            let now = Detail(zoom).opacity(1);
+            assert!(now >= last && now - last < 0.04, "{zoom}: {last} -> {now}");
+            last = now;
+        }
+        assert_eq!(last, 1.0);
+        // its name grows as it comes in, no more than a fifth, and not at once
+        let (first, late) = (Detail(1.7).growth(1), Detail(8.0).growth(1));
+        assert!(first < late && late < 1.2 && Detail(f64::INFINITY).growth(1) == 1.0);
     }
 }

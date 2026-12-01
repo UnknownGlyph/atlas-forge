@@ -18,7 +18,7 @@ The [illustrated creation course](tutorial/README.md) includes the editable five
 
 - **Tools (left)**: select, draw land, expand, take, carve lakes, assign, split, lines and rivers, labels, symbols, measure, …
 - **Options bar (top)**: the current tool's options.
-- **Centre**: the flat map and the globe (View menu to show one). Wheel to zoom; hold Space and drag to pan in any tool.
+- **Centre**: the flat map and the globe (View menu to show one). The wheel zooms smoothly about the point under the cursor, as a trackpad scroll or pinch does; hold Space and drag to pan in any tool. `Home` or `Ctrl+0` flies back to the whole map and "Zoom to selection" flies to what is selected (dragging the map stops a flight). Ranks of detail come in over about a zoom level, names fade in and out, and a name on the map keeps its place instead of jumping about.
 - **Panels (right)**: countries, data table, fields, thematic maps, styles, layers, reference images; the selection's properties.
 - **Timeline (bottom)**: when on, the map shows the chosen year and edits take effect from that year on; when off, the latest state.
 

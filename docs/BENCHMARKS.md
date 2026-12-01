@@ -221,6 +221,23 @@
 
 球体旋转另用 260,252 个三角形、38,335 条线段的地图回放 80 帧，画面为 1360 × 960，4 倍 MSAA，RTX 4060 Laptop GPU 的 Vulkan 后端。全矢量中位帧耗时 0.64 ms、P95 4.66 ms，移动路径分别为 0.42 ms 和 2.80 ms。日期变更线实测平均每通道误差为 0.43/255，修改配色后会回退到当前矢量结果。
 
+## 缩放期间界面的 CPU 时间（2026-12-01，0.2.5 之后）
+
+`interface_film`（`#[ignore]` 的测试，离屏绘制真正的界面）在预热后驱动八格滚轮放大，随后缩小，共 160 帧，测每帧 `App::ui` 的耗时（不含显卡）。画面 1500 × 900。
+
+| 世界 | 视图 | 中位数 | P95 | 最大 |
+| --- | --- | ---: | ---: | ---: |
+| 伊瑟尔完整世界 | 平面 | 1.35 ms | 2.68 ms | 4.62 ms |
+| 伊瑟尔完整世界 | 球体 | 0.98 ms | 1.70 ms | 3.58 ms |
+| 精细测试世界（约百万三角形） | 平面 | 1.59 ms | 2.32 ms | 3.59 ms |
+| 精细测试世界（约百万三角形） | 球体 | 0.82 ms | 1.27 ms | 1.92 ms |
+
+复跑：
+
+~~~powershell
+$env:ATLAS_FILM_OUT = "C:/film"; $env:ATLAS_BENCH_WORLD = "C:/maps/world.atlas"; .\tools\cargo-msvc.cmd test --release -p map_app --bin atlas -- --ignored interface_film --nocapture
+~~~
+
 ## 0.2.2 Alpha · 伊瑟尔三国工程连续缩放
 
 Windows x64 便携版，Vulkan，NVIDIA GeForce RTX 4060 Laptop GPU。以伊瑟尔三国工程为默认地图复测，打开二维视图后，在远洋人民共和国中心区域连续上滚四次，缩放从约 100% 到 27,043%。采样统计使用 `ATLAS_PROFILE=1` 记录的主线程 UI 构建时间，从第一次缩放计起，包含滚轮平滑过渡中的重绘。

@@ -38,7 +38,7 @@ Atlas Forge 把陆地、国家、河流与城市画在**同一张共享边界的
 - **时间**：时间轴上选好年份再编辑；国家的建立与终结、继承者、随年份变化的上下级；事件时间轴、局部视图（一个区域、一段年份，可回放）、自定义历法。
 - **生成**：新世界向导（大陆、国家、河流、首都、名称与可选的随机历史，同一种子得到同一世界）；按面积自动划分国家或省份（尽量沿河流与山脊）；道路网与旅行天数；名称生成器与名称风格；相邻不同色的自动配色。
 - **图层与数据**：文化、宗教等图层与政治层并存；按百分比分享的份额层；随年份变化的数据字段与专题图；CSV、GeoJSON、Shapefile 导入导出。
-- **外观**：地图主题（现代、古典图集、羊皮纸、深色）、命名样式、山地与森林图案、地形晕渲；行军路线、商路、航线、铁路及其装饰；战役等符号；国名沿国土弯曲、贴在地球上。
+- **外观**：地图主题（现代、古典图集、羊皮纸、深色）、命名样式、山地与森林图案、地形晕渲；行军路线、商路、航线、铁路及其装饰；战役等符号；国名沿国土弯曲、贴在地球上；滚轮平滑缩放，名称与各级细节淡入淡出。
 - **导出与版式**：PNG、SVG、PDF；逐年系列、动画（借助 ffmpeg）、按已存版式出图集；标题、图例、比例尺、指北针与插图。拥挤的地图上，国名优先于河流与路线的名称，后者沿自己的线滑开让位。
 - **脚本与 AI 接口**：`atlas-script` 可离线查询、编辑草稿、批量处理和运行插件。Codex 和 Claude Code 可接入 `atlas-mcp`。内置助手及 `atlas-agent` 支持 Gemini、OpenAI、Anthropic 与兼容端点。[本地 API](docs/API.md) · [插件编写](docs/PLUGINS.md)
 
@@ -129,7 +129,7 @@ Atlas Forge draws land, countries, rivers and cities on **one shared-border vect
 - **Time**: pick a year on the timeline, then edit; countries' founding and ending years, successors, parents that change by year; an event timeline, local views (a region and a span of years, played back), custom calendars.
 - **Generation**: the new-world wizard (continents, countries, rivers, capitals, names and an optional random history; the same seed gives the same world); automatic partition of a country into countries or provinces of about equal area, along rivers and ridges where possible; road networks and travel days; a name generator and name styles; automatic colours that differ between neighbours.
 - **Layers and data**: culture or religion layers beside the political one; share layers split a face by percentage; data fields that change by year drive thematic maps; CSV, GeoJSON and Shapefile import and export.
-- **Look**: map themes (modern, classic atlas, parchment, dark), named styles, mountain and forest patterns, hill shading; campaign routes, trade routes, sea lanes and railways with their decorations; battle and other symbols; country names bent along the land and draped on the globe.
+- **Look**: map themes (modern, classic atlas, parchment, dark), named styles, mountain and forest patterns, hill shading; campaign routes, trade routes, sea lanes and railways with their decorations; battle and other symbols; country names bent along the land and draped on the globe; smooth wheel zoom, with names and ranks of detail fading in and out.
 - **Export and layout**: PNG, SVG, PDF; one map per year, animations (with ffmpeg), atlases from saved layouts; title, legend, scale bar, north arrow and insets. On crowded maps country names come before the names of rivers and routes, which slide along their lines to make room.
 - **Scripting and AI**: `atlas-script` handles local queries, draft editing and plugin commands. `atlas-mcp` connects tools to Codex and Claude Code. The desktop and `atlas-agent` use Gemini, OpenAI, Anthropic and compatible endpoints. [Local API](docs/API.md) · [Plugin guide](docs/PLUGINS.md)
 

@@ -185,6 +185,8 @@ pub struct App {
     /// and a label being dragged with its offset from the pointer.
     /// Indexed by view (flat, globe): both draw labels in split view.
     pub label_rects: std::cell::RefCell<[Vec<(EntityId, egui::Rect)>; 2]>,
+    /// Names coming and going as the map moves.
+    pub label_fades: std::cell::RefCell<crate::label_fade::LabelFades>,
     /// The glyph atlas's size when the country names were last drawn.
     pub label_atlas: std::cell::Cell<[usize; 2]>,
     /// The local view being looked at (`focus_ui`), what it shows, when
@@ -300,6 +302,14 @@ pub struct App {
     pub cam2d: Camera2D,
     pub globe: GlobeCamera,
     pub globe_inertia: crate::view::GlobeInertia,
+    /// Zooms and flights of the two views under way.
+    pub motion: crate::zoom_motion::Motion,
+    /// The time of the current frame (s, egui's clock).
+    pub time: f64,
+    /// The whole map was asked for: go there smoothly, not in one jump.
+    pub fit_smoothly: bool,
+    /// A flight to the whole map is under way.
+    pub fit_flight: bool,
     pub star_map: crate::star_map::StarMap,
     pub about_open: bool,
     pub(crate) tutorial: crate::tutorial_ui::Tutorial,
@@ -465,6 +475,7 @@ impl App {
             brush_color: egui::Color32::from_rgba_unmultiplied(165, 79, 35, 220),
             selected_river: None,
             label_rects: Default::default(),
+            label_fades: Default::default(),
             label_atlas: Default::default(),
             focus: None,
             focus_view: None,
@@ -542,6 +553,10 @@ impl App {
             cam2d: Camera2D::new(Projection::EqualEarth),
             globe: GlobeCamera::default(),
             globe_inertia: Default::default(),
+            motion: Default::default(),
+            time: 0.0,
+            fit_smoothly: false,
+            fit_flight: false,
             star_map: Default::default(),
             about_open: false,
             tutorial: Default::default(),
@@ -708,7 +723,10 @@ impl App {
             self.globe.center_lat = view.globe_latitude;
         }
         self.globe_inertia.stop();
+        self.motion.stop();
         self.fit_pending = true;
+        self.fit_smoothly = false;
+        self.fit_flight = false;
         self.nav_touched = false;
     }
 
@@ -731,6 +749,7 @@ impl App {
         self.area_legend = None;
         self.route_legend = None;
         *self.label_rects.get_mut() = Default::default();
+        *self.label_fades.get_mut() = Default::default();
         *self.ann_rects.get_mut() = Default::default();
         *self.sym_rects.get_mut() = Default::default();
         self.draw_layers = Default::default();
@@ -1590,6 +1609,7 @@ impl eframe::App for App {
         }
         // `stable_dt` leaves out the time the window rested between repaints
         self.frame_ms = self.frame_ms * 0.9 + ctx.input(|i| i.stable_dt).min(1.0) * 1000.0 * 0.1;
+        self.time = ctx.input(|i| i.time);
         self.read_workspace_input(&ctx);
         self.apply_workspace_switch(&ctx);
         let mut lap = Instant::now();

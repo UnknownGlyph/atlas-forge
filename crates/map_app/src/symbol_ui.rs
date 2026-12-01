@@ -92,13 +92,19 @@ impl App {
             if !shown && !editing {
                 continue;
             }
-            if !editing && self.selected_sym != Some(*id) && !detail.visible(1)
+            // mountains come in with the second rank of the land, softly
+            let coming = if !editing && self.selected_sym != Some(*id)
                 && matches!(s.kind, SymbolKind::Peak | SymbolKind::Volcano | SymbolKind::Pass)
             {
+                detail.opacity(1)
+            } else {
+                1.0
+            };
+            if coming < 0.01 {
                 continue;
             }
             let Some(pos) = vg.to_screen(s.at) else { continue };
-            let fade = if shown { 1.0 } else { 0.35 };
+            let fade = if shown { 1.0 } else { 0.35 } * coming;
             let rect = if let Some(art) = &s.pixels {
                 let [w, h] = s.drawn_size(1.0);
                 let rect = Rect::from_center_size(pos, egui::vec2(w, h));

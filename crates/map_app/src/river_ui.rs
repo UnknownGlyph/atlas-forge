@@ -206,10 +206,14 @@ impl App {
         use map_core::path_text::{along_path, NAME_PX};
         let detail = self.map_detail(vg);
         for (id, r) in self.doc.rivers.iter().filter(|(id, r)| r.show_name && !r.name.is_empty() && !r.hidden
-            && !self.doc.group_hides(**id) && self.line_shown(**id, r, detail)) {
+            && !self.doc.group_hides(**id)) {
+            let shown = self.line_opacity(*id, r, detail);
+            if shown < 0.01 {
+                continue;
+            }
             // as see-through as its layer
             let mut layer = painter.clone();
-            layer.multiply_opacity(self.doc.group_opacity(*id));
+            layer.multiply_opacity(self.doc.group_opacity(*id) * shown);
             let painter = &layer;
             // the longest stretch of the line that is on screen in one piece
             let mut pieces: Vec<Vec<[f32; 2]>> = vec![Vec::new()];
@@ -237,6 +241,15 @@ impl App {
             let widths: Vec<f32> = galleys.iter().map(|g| g.size().x).collect();
             let width = r.route.map_or(2.0, |st| st.width);
             let Some(places) = along_path(&path, &widths, NAME_PX * 0.6 + width * 0.5) else { continue };
+            // (it fades in as the line grows long enough to carry it)
+            let total: f32 = widths.iter().sum();
+            let strength = ((len(&path) / total.max(1.0) - 1.1) / 0.2).clamp(0.0, 1.0);
+            if strength < 0.01 {
+                continue;
+            }
+            let mut faded = painter.clone();
+            faded.multiply_opacity(strength);
+            let painter = &faded;
             for ((g, galley), ([x, y], turn)) in glyphs.iter().zip(galleys).zip(places) {
                 let angle = -turn.to_radians();
                 let half = galley.size() * 0.5;
@@ -261,7 +274,11 @@ impl App {
         let detail = self.map_detail(vg);
         for id in &layer.rivers {
             let r = &self.doc.rivers[id];
-            if r.hidden || !self.line_shown(*id, r, detail) { continue; }
+            let shown = if r.hidden { 0.0 } else { self.line_opacity(*id, r, detail) };
+            if shown < 0.01 { continue; }
+            let mut faded = painter.clone();
+            faded.multiply_opacity(shown);
+            let painter = &faded;
             let Some(rs) = r.route else {
                 // a river in a layer is drawn in the turn of its layer
                 // (rivers in no layer are part of the base map, drawn with it)

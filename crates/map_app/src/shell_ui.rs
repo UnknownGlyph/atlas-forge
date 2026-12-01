@@ -426,8 +426,8 @@ impl App {
 
     /// Zoom both views about their centres.
     pub fn zoom_views(&mut self, factor: f64) {
-        self.cam2d.zoom_at([0.0, 0.0], factor);
-        self.globe.zoom(factor);
+        self.motion.zoom_flat(factor, [0.0, 0.0]);
+        self.motion.zoom_globe(factor, [0.0, 0.0]);
         self.nav_touched = true;
     }
 

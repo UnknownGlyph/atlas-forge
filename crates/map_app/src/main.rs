@@ -24,6 +24,8 @@ mod features_ui;
 mod focus_ui;
 #[cfg(test)]
 mod frame_replay;
+#[cfg(test)]
+mod interface_film;
 mod i18n;
 mod fonts_ui;
 mod furniture_ui;
@@ -31,6 +33,7 @@ mod help_advisor;
 mod guides_ui;
 mod gestures;
 mod label_boxes;
+mod label_fade;
 mod label_ui;
 mod map_detail;
 mod layers_ui;
@@ -65,6 +68,7 @@ mod symbol_ui;
 mod view;
 mod visualization_ui;
 mod wizard_ui;
+mod zoom_motion;
 #[cfg(windows)]
 mod windows_app;
 mod worldview_ui;
