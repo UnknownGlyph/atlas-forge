@@ -557,9 +557,6 @@
 <text x="520.91" y="328.60" font-size="10.5" fill="rgb(170,30,30)" stroke-width="2.3">1695 年之战</text>
 <text x="702.67" y="192.10" font-size="10.5" fill="rgb(170,30,30)" stroke-width="2.3">1733 年之战</text>
 <text x="656.36" y="350.80" font-size="10.5" fill="rgb(170,30,30)" stroke-width="2.3">1830 年之战</text>
-<text x="128.45" y="266.44" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(90.33 128.45 253.14)">国</text>
-<text x="134.08" y="349.02" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(75.65 134.08 335.72)">家</text>
-<text x="156.10" y="416.47" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(65.72 156.10 403.17)">6</text>
 <text x="375.83" y="380.40" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(33.99 375.83 367.10)">国</text>
 <text x="428.26" y="410.90" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(21.19 428.26 397.60)">家</text>
 <text x="478.50" y="426.32" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4" transform="rotate(7.27 478.50 413.02)">1</text>
@@ -567,6 +564,9 @@
 <text x="745.30" y="296.66" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">国</text>
 <text x="816.87" y="296.66" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">家</text>
 <text x="880.09" y="296.66" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">5</text>
+<text x="134.02" y="346.77" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">国</text>
+<text x="182.17" y="346.77" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">家</text>
+<text x="221.96" y="346.77" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">6</text>
 <text x="658.04" y="138.56" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">国</text>
 <text x="715.10" y="138.56" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">家</text>
 <text x="763.80" y="138.56" font-size="38.0" fill="rgb(30,30,30)" stroke-width="8.4">1</text>

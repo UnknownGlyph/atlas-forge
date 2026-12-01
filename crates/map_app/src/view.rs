@@ -3,7 +3,6 @@
 //! either view.
 
 use crate::app::App;
-use crate::label_fade::Name;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use eframe::egui_wgpu;
 use map_core::geom::{self, LonLat};
@@ -412,15 +411,30 @@ impl App {
     fn line_styles(&self, ppp: f32, detail: crate::map_detail::Detail) -> [LineStyle; map_render::gpu::LINE_CLASSES] {
         let s = &self.doc.style;
         let ls = |c: [u8; 4], w: f32| LineStyle { color: rgba(c), width: w * ppp };
-        let admin = |rank, weight| {
-            let mut style = ls(s.internal, s.internal_width * weight);
-            style.color[3] *= detail.opacity(rank);
+        // the ranks' borders, told apart at any scale: a province's is drawn
+        // stronger the closer one looks, nearer the countries' colour; those
+        // below are finer and fainter, and give way as the next comes in
+        let admin = |rank: usize, weight: f32| {
+            let depth = detail.depth(rank);
+            let (mix, grow) = match rank {
+                1 => (0.55, 1.0 + 0.95 * depth),
+                2 => (0.12, 1.0 + 0.35 * depth),
+                _ => (0.0, 1.0 + 0.15 * depth),
+            };
+            let blend = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * mix) as u8;
+            let c = [blend(s.internal[0], s.border[0]), blend(s.internal[1], s.border[1]), blend(s.internal[2], s.border[2]), s.internal[3]];
+            let mut style = ls(c, s.internal_width * weight * grow);
+            style.color[3] *= detail.opacity(rank) * [1.0, 0.82, 0.62, 0.5][(rank - 1).min(3)];
+            if rank == 1 {
+                style.color[3] = (style.color[3] * (1.0 + 0.2 * depth)).min(1.0);
+            }
             style
         };
+        let border = ls(s.border, s.border_width * (1.0 + 0.5 * detail.depth(0)));
         [
             ls(s.coast, s.coast_width),
-            ls(s.border, s.border_width),
-            admin(1, 1.25),
+            border,
+            admin(1, 1.5),
             ls(s.river, s.river_width),
             ls([255, 120, 0, 255], 2.6),
             ls([20, 90, 220, 220], 1.8),
@@ -432,9 +446,9 @@ impl App {
             ls(s.glow_bands()[0], s.coast_glow_width * 2.0),
             ls(s.glow_bands()[1], s.coast_glow_width * 4.0 / 3.0),
             ls(s.glow_bands()[2], s.coast_glow_width * 2.0 / 3.0),
-            admin(2, 1.0),
-            admin(3, 0.85),
-            admin(4, 0.6),
+            admin(2, 1.1),
+            admin(3, 0.9),
+            admin(4, 0.75),
         ]
     }
 
@@ -745,6 +759,42 @@ impl App {
         }
     }
 
+    /// Where the view is, once the names that say it have gone by: the
+    /// units its middle lies in, from the country down.
+    fn draw_place_line(&self, painter: &egui::Painter, vg: &ViewGeom, detail: crate::map_detail::Detail) {
+        use crate::label_fade::Name;
+        if !detail.graded() || !self.doc.style.show_labels || self.doc.active_is_shares() {
+            return;
+        }
+        let view = vg.kind.index();
+        let owner = vg.to_lonlat(vg.rect.center()).and_then(|at| self.doc.owner.get(&self.doc.topo.face_at(at)).copied());
+        let mut fades = self.label_fades.borrow_mut();
+        let mut names: Vec<String> = Vec::new();
+        if let Some(owner) = owner {
+            let mut lineage: Vec<_> = self.doc.ancestors(owner).collect();
+            lineage.reverse();
+            // down to the rank that is on the map itself
+            let deepest = (1..lineage.len()).rev().find(|r| detail.visible(*r)).unwrap_or(0);
+            names = lineage.iter().take(deepest.max(1)).filter_map(|id| self.doc.entities.get(id).map(|e| e.name.clone())).collect();
+            if lineage.first().is_none_or(|c| fades.shown(view, Name::Country(*c))) {
+                names.clear();
+            }
+        }
+        let opacity = fades.offer(view, Name::Place, if names.is_empty() { 0.0 } else { detail.opacity(1) }, false);
+        if fades.moving() {
+            painter.ctx().request_repaint();
+        }
+        if opacity < 0.01 || names.is_empty() {
+            return;
+        }
+        let dark = painter.ctx().global_style().visuals.dark_mode;
+        let (paper, ink) = if dark { (Color32::from_black_alpha(150), Color32::from_gray(235)) } else { (Color32::from_white_alpha(205), Color32::from_gray(40)) };
+        let text = painter.layout_no_wrap(names.join("  ›  "), egui::FontId::proportional(13.0), ink);
+        let at = vg.rect.right_bottom() - text.size() - Vec2::new(20.0, 16.0);
+        painter.rect_filled(Rect::from_min_size(at, text.size()).expand2(Vec2::new(9.0, 5.0)), 6.0, paper.gamma_multiply(opacity));
+        painter.add(egui::epaint::TextShape::new(at, text, ink).with_override_text_color(ink.gamma_multiply(opacity)));
+    }
+
     fn tool_input(&mut self, resp: &egui::Response, vg: &ViewGeom, ll: Option<LonLat>) {
         use egui::PointerButton::{Primary, Secondary};
         let tol = resp.hover_pos().map(|p| vg.deg_per_px(p, 8.0)).unwrap_or(0.5);
@@ -974,11 +1024,12 @@ impl App {
     }
 
     fn draw_overlays(&self, painter: &egui::Painter, vg: &ViewGeom, hover: Option<LonLat>) {
-        let rect = vg.rect;
-        let style = &self.doc.style;
         // country labels: placed ones, then automatic ones avoiding each other
         self.label_fades.borrow_mut().begin(vg.kind.index(), painter.ctx().input(|i| i.stable_dt));
         let mut taken = crate::label_boxes::LabelBoxes::default();
+        let mut names = Vec::new();
+        let detail = self.map_detail(vg);
+        let marks = self.city_marks(vg, detail);
         let t_a = std::time::Instant::now();
         // drawn features, layer by layer: those in no layer first, then
         // each layer from the bottom of the stack up, with its opacity
@@ -986,10 +1037,10 @@ impl App {
         for layer in layers.for_document(&self.doc) {
             let mut p = painter.clone();
             p.set_opacity(layer.pass.opacity);
-            self.draw_areas(&p, vg, &mut taken, layer);
+            self.draw_areas(&p, vg, &mut names, layer);
             self.draw_routes(&p, vg, layer);
             self.draw_annotations(&p, vg, &mut taken, layer);
-            self.draw_symbols(&p, vg, &mut taken, layer);
+            self.draw_symbols(&p, vg, &marks, &mut taken, &mut names, layer);
         }
         self.draw_visualization_icons(painter, vg, &mut taken);
         let t_features = t_a.elapsed().as_secs_f32() * 1000.0;
@@ -1000,60 +1051,20 @@ impl App {
         self.draw_roads(painter, vg);
         self.draw_diplomatic_lines(painter, vg);
         let t_b = std::time::Instant::now();
-        let detail = self.map_detail(vg);
-        self.draw_line_names(painter, vg, &mut taken);
-        let t_lines = t_b.elapsed().as_secs_f32() * 1000.0;
+        self.draw_country_labels(painter, vg, &marks, &mut taken);
+        self.draw_city_names(painter, vg, &marks, 0..=0, detail, &mut taken);
+        self.draw_feature_names(painter, vg, &marks, names, &mut taken);
+        let t_countries = t_b.elapsed().as_secs_f32() * 1000.0;
         let t_b = std::time::Instant::now();
-        self.draw_country_labels(painter, vg, &mut taken);
-        self.draw_region_labels(painter, vg, &mut taken);
+        self.draw_line_names(painter, vg, &marks, &mut taken);
+        let t_lines = t_b.elapsed().as_secs_f32() * 1000.0;
+        self.draw_region_labels(painter, vg, &marks, &mut taken);
         if self.prof.is_some() {
-            eprintln!("PARTS features {:.2} line_names {:.2} countries {:.2}", t_features, t_lines, t_b.elapsed().as_secs_f32() * 1000.0);
+            eprintln!("PARTS features {:.2} line_names {:.2} countries {:.2}", t_features, t_lines, t_countries);
         }
-        if style.show_cities {
-            // (those coming in with their rank are faint and small at first)
-            let view = vg.kind.index();
-            let fades = &mut *self.label_fades.borrow_mut();
-            let mut cities: Vec<(usize, map_core::EntityId, &map_core::Entity, Pos2, f32)> = self.doc.entities.iter()
-                .filter_map(|(id, e)| {
-                    let (EntityKind::City, Some(p)) = (e.kind, e.pos) else { return None };
-                    if !e.exists_in(self.doc.year) {
-                        return None;
-                    }
-                    let opacity = self.city_opacity(*id, detail);
-                    let s = vg.to_screen(p)?;
-                    (opacity > 0.01 && rect.contains(s)).then(|| (self.detail_cache.city_rank(*id), *id, e, s, opacity))
-                })
-                .collect();
-            cities.sort_by(|a, b| {
-                a.0.cmp(&b.0)
-                    .then(fades.shown(view, Name::City(b.1)).cmp(&fades.shown(view, Name::City(a.1))))
-                    .then(a.1.cmp(&b.1))
-            });
-            for (rank, _, _, s, opacity) in &cities {
-                let (capital, k) = (*rank == 0, 0.7 + 0.3 * opacity);
-                painter.circle(*s, if capital { 4.5 } else { 3.5 } * k, Color32::from_gray(40).gamma_multiply(*opacity), Stroke::new(1.2 * k, Color32::WHITE.gamma_multiply(*opacity)));
-            }
-            for (rank, id, e, s, opacity) in cities {
-                let tier = if rank == 0 { map_core::label_type::Tier::Capital } else { map_core::label_type::Tier::City };
-                let design = style.label_type(tier);
-                let font = egui::FontId::new(design.size * detail.growth(rank), self.font_family(design.font, design.bold));
-                let lc = style.label;
-                let ink = if map_core::doc::halo_for(lc) == [255, 255, 255, 255] { Color32::from_gray(25) } else { Color32::from_rgb(lc[0], lc[1], lc[2]) };
-                let galley = painter.layout_no_wrap(e.name.clone(), font, ink);
-                let r = Rect::from_min_size(s + Vec2::new(6.0, -galley.size().y * 0.5), galley.size()).expand(1.0);
-                let wanted = !taken.intersects(r);
-                let alpha = fades.offer(view, Name::City(id), if wanted { opacity } else { 0.0 }, false);
-                if wanted {
-                    taken.push(r);
-                }
-                if alpha > 0.01 {
-                    painter.add(egui::epaint::TextShape::new(r.min + Vec2::splat(1.0), galley, ink).with_override_text_color(ink.gamma_multiply(alpha)));
-                }
-            }
-            if fades.moving() {
-                painter.ctx().request_repaint();
-            }
-        }
+        self.draw_city_marks(painter, &marks);
+        self.draw_city_names(painter, vg, &marks, 1..=usize::MAX, detail, &mut taken);
+        self.draw_place_line(painter, vg, detail);
         // the scale bar and north arrow
         self.draw_furniture(painter, vg);
         let accent = Color32::from_rgb(230, 80, 20);

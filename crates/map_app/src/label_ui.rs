@@ -169,6 +169,9 @@ struct Laid {
     /// The size the name could be set at there (it fades in from the
     /// smallest that can be read); unbounded for a placed one.
     fitted: f32,
+    /// How long the land it names is on screen, and the room across its line.
+    span: f32,
+    room: f32,
     colour: Color32,
     /// Outside the region of the local view being looked at.
     faded: bool,
@@ -179,7 +182,7 @@ impl App {
     /// tool. `taken` collects their glyphs' boxes so city names keep clear.
     /// A name comes and goes softly and, once on the map, keeps its place and
     /// the way it was laid (`label_fade`).
-    pub fn draw_country_labels(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes) {
+    pub fn draw_country_labels(&self, painter: &egui::Painter, vg: &ViewGeom, marks: &[crate::map_detail::CityMark], taken: &mut crate::label_boxes::LabelBoxes) {
         let editing = self.tool == Tool::Label;
         let view = vg.kind.index();
         let fades = &mut *self.label_fades.borrow_mut();
@@ -229,7 +232,7 @@ impl App {
             if em <= 0.0 {
                 continue;
             }
-            let (line, size, spacing, len, fitted) = match place {
+            let (line, size, spacing, len, fitted, room) = match place {
                 Some(pl) => {
                     // as large as its automatic name would be here, times its own scale
                     let base = path.and_then(|p| Line::on(vg, p).map(|l| l.room(vg, p))).map_or(style.size, |(len, room)| (name_size(len as f64, room as f64, em as f64) as f32).clamp(MIN_PX, MAX_PX));
@@ -247,7 +250,7 @@ impl App {
                             l
                         }
                     };
-                    (line, size, 0.0, 0.0, f32::INFINITY)
+                    (line, size, 0.0, 0.0, f32::INFINITY, 0.0)
                 }
                 None => {
                     let Some(path) = path else { continue };
@@ -261,7 +264,7 @@ impl App {
                     let size = fitted.clamp(MIN_PX, MAX_PX);
                     // a long line: the letters spread along it
                     let spacing = name_spacing(len as f64, (em * size) as f64, size as f64, name.chars().count()) as f32;
-                    (line, size, spacing, len, fitted)
+                    (line, size, spacing, len, fitted, room)
                 }
             };
             // (an automatic name may also be set closer, or a little smaller,
@@ -271,8 +274,10 @@ impl App {
                 if spacing > 0.0 {
                     ways.push((0.0, size));
                 }
-                if size * 0.8 >= MIN_PX {
-                    ways.push((0.0, size * 0.8));
+                for k in [0.8, 0.62, 0.48] {
+                    if size * k >= MIN_PX {
+                        ways.push((0.0, size * k));
+                    }
                 }
             }
             let galleys = ways
@@ -291,7 +296,8 @@ impl App {
                     (galley, slack, scale)
                 })
                 .collect();
-            laid.push(Laid { e, place, line, galleys, size, fitted, colour, faded: outside });
+            let span = path.map_or(0.0, |p| (p.length() * vg.px_per_deg()) as f32);
+            laid.push(Laid { e, place, line, galleys, size, fitted, span, room, colour, faded: outside });
         }
         let atlas = painter.ctx().fonts(|f| f.font_image_size());
         if self.label_atlas.replace(atlas) != atlas {
@@ -301,44 +307,56 @@ impl App {
         let uv = Vec2::new(1.0 / atlas[0] as f32, 1.0 / atlas[1] as f32);
         // city dots, for names to keep off
         let mut dots = crate::label_boxes::LabelBoxes::default();
-        if self.doc.style.show_cities {
-            let detail = self.map_detail(vg);
-            dots.extend(self.doc
-                .entities
-                .iter()
-                .filter(|(id, x)| x.kind == map_core::EntityKind::City && x.exists_in(self.doc.year)
-                    && self.city_shown(**id, detail))
-                .filter_map(|(_, x)| x.pos.and_then(|p| vg.to_screen(p)))
-                .map(|p| Rect::from_center_size(p, Vec2::splat(9.0))));
-        }
-        for Laid { e, place, line, galleys, size, fitted, colour, faded } in laid {
+        dots.extend(marks.iter().filter(|m| m.stays).map(crate::map_detail::CityMark::rect));
+        let mut capitals = crate::label_boxes::LabelBoxes::default();
+        capitals.extend(marks.iter().filter(|m| m.stays && m.rank == 0).map(crate::map_detail::CityMark::rect));
+        let graded = self.map_detail(vg).graded();
+        for Laid { e, place, line, galleys, size, fitted, span, room, colour, faded } in laid {
             let name_key = Name::Country(e);
             let smooth = (size * 0.5).max(2.0);
             // where it is meant to be (the way it was laid before first), else
             // slid along its line off the city dots, else set closer and slid
-            let mut tries: Vec<(u8, &Arc<egui::Galley>, f32, f32)> = galleys.iter().enumerate()
-                .flat_map(|(i, (g, slack, scale))| [0.0, 0.5, -0.5, 1.0, -1.0].iter().enumerate().map(move |(j, k)| ((i * 5 + j) as u8, g, *k * *slack, *scale)))
-                .collect();
+            // (beside its line too, as far as the land's room goes)
+            let mut tries: Vec<(u8, &Arc<egui::Galley>, f32, f32, f32)> = Vec::new();
+            for (i, (g, slack, scale)) in galleys.iter().enumerate() {
+                let off = if place.is_none() { (room * 0.5 - g.size().y * scale * 0.6).max(0.0) * 0.75 } else { 0.0 };
+                for (l, lift) in [0.0, off, -off].into_iter().enumerate() {
+                    if l > 0 && off < g.size().y * scale * 0.3 {
+                        break;
+                    }
+                    for (j, k) in [0.0, 0.5, -0.5, 1.0, -1.0].into_iter().enumerate() {
+                        if j > 0 && *slack < 1.0 {
+                            break;
+                        }
+                        tries.push(((i * 15 + l * 5 + j) as u8, g, k * slack, lift, *scale));
+                    }
+                }
+            }
             if let Some(i) = fades.way(view, name_key).and_then(|w| tries.iter().position(|t| t.0 == w)) {
                 let first = tries.remove(i);
                 tries.insert(0, first);
             }
             let mut found = None;
-            for (way, galley, shift, scale) in tries {
-                let Some(mesh) = bend(galley, scale, uv, colour, |x, y| line.place(vg, x + shift, y, smooth)) else { continue };
+            for (way, galley, shift, lift, scale) in tries {
+                let Some(mesh) = bend(galley, scale, uv, colour, |x, y| line.place(vg, x + shift, y + lift, smooth)) else { continue };
                 let boxes = glyph_boxes(&mesh, 1.5);
                 // (a dot in the gap between two letters is on the name too)
-                let clear = !boxes.windows(2).map(|w| w[0].union(w[1])).chain(boxes.first().copied())
-                    .any(|span| dots.intersects(span));
-                if found.is_none() || clear {
-                    found = Some((mesh, boxes, shift, galley.clone(), scale, way));
+                let open = place.is_some() || !boxes.iter().any(|g| taken.intersects(*g));
+                let hits = |marks: &crate::label_boxes::LabelBoxes| boxes.windows(2).map(|w| w[0].union(w[1])).chain(boxes.first().copied())
+                    .any(|span| marks.intersects(span));
+                let clear = open && !hits(&dots);
+                // (over a city's symbol rather than not at all, but not a
+                // capital's if it can be helped)
+                let worth = if clear { 3 } else if !open { 0 } else if hits(&capitals) { 1 } else { 2 };
+                if found.as_ref().is_none_or(|f: &(_, _, _, _, _, _, u8)| worth > f.6) {
+                    found = Some((mesh, boxes, (shift, lift), galley.clone(), scale, way, worth));
                 }
                 if clear {
                     break;
                 }
             }
-            let Some((mut mesh, boxes, shift, galley, scale, way)) = found else { continue };
-            let at = |x: f32, y: f32| line.place(vg, x + shift, y, smooth);
+            let Some((mut mesh, boxes, (shift, lift), galley, scale, way, _)) = found else { continue };
+            let at = |x: f32, y: f32| line.place(vg, x + shift, y + lift, smooth);
             if mesh.vertices.is_empty() {
                 continue;
             }
@@ -358,8 +376,16 @@ impl App {
                 // rather than come and go; it keeps clear of the others)
                 wanted = wanted && share_inside(all, vg.rect) >= 0.4 && !boxes.iter().any(|g| taken.intersects(*g)) && fitted >= MIN_FIT;
             }
-            let strength = if editing || place.is_some() { 1.0 } else { ((fitted - MIN_FIT) / 1.5).clamp(0.0, 1.0) };
+            let mut strength = if editing || place.is_some() { 1.0 } else { ((fitted - MIN_FIT) / 1.5).clamp(0.0, 1.0) };
+            // a country much larger than the view: its name has been said
+            if graded && !editing {
+                let share = span / vg.rect.width().max(1.0);
+                strength *= 1.0 - ((share - 1.1) / 0.6).clamp(0.0, 1.0);
+                // (and before that it makes way for what is in it)
+                strength *= 1.0 - 0.3 * ((share - 0.4) / 0.9).clamp(0.0, 1.0);
+            }
             let opacity = fades.offer(view, name_key, if wanted { strength } else { 0.0 }, editing);
+            let wanted = wanted && strength > 0.0;
             if wanted {
                 fades.set_way(view, name_key, way);
                 taken.extend(boxes.iter().copied());

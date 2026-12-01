@@ -15,9 +15,11 @@ fn c32(c: [u8; 4]) -> Color32 {
 impl App {
     /// Every hatched area shown in the current year (all of them, the
     /// others faint, with the hatch tool), under routes, symbols and text.
-    /// `taken` collects the names' boxes so city names keep clear of them.
-    pub fn draw_areas(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes, layer: &crate::draw_layers::LayerFeatures) {
+    /// `names` collects their names, for when the map's names are laid out.
+    pub fn draw_areas(&self, painter: &egui::Painter, vg: &ViewGeom, names: &mut Vec<crate::map_detail::FeatureName>, layer: &crate::draw_layers::LayerFeatures) {
         let editing = self.tool == Tool::Hatch;
+        let graded = self.map_detail(vg).graded() && !editing;
+        let view = vg.kind.index();
         for id in &layer.areas {
             let a = &self.doc.areas[id];
             let shown = a.shown_in(self.doc.year);
@@ -64,29 +66,48 @@ impl App {
                     }
                 }
                 // the name at the middle, with the stripes cut back around it
+                let bounds = ring.iter().fold(egui::Rect::NOTHING, |r, p| r.union(egui::Rect::from_min_max(egui::pos2(p[0], p[1]), egui::pos2(p[0], p[1]))));
+                let key = crate::label_fade::Name::Area(*id);
+                let held = selected || !graded;
                 let name = (!a.name.is_empty()).then(|| centre(ring)).flatten().map(|c| {
-                    let galley = painter.layout_job(italic_job(&a.name, egui::FontId::proportional(NAME_PX), col));
-                    let tl = egui::pos2(c[0], c[1]) - galley.size() * 0.5;
-                    (tl, galley)
+                    // a large area has a large name, one too small for it none
+                    let plain = NAME_PX * map_core::labels::name_em(&a.name) as f32;
+                    let room = bounds.width() / plain.max(1.0);
+                    let grow = if graded { (room / 2.6).max(0.05).powf(0.32).clamp(0.9, 1.5) } else { 1.0 };
+                    let q = crate::label_ui::quantised(NAME_PX * grow);
+                    let galley = painter.layout_job(italic_job(&a.name, egui::FontId::proportional(q), col));
+                    let scale = NAME_PX * grow / q;
+                    let tl = egui::pos2(c[0], c[1]) - galley.size() * scale * 0.5;
+                    let drop = Vec2::new(0.0, galley.size().y * scale * 1.15);
+                    let places = if held { vec![tl] } else { vec![tl, tl + drop, tl - drop, tl + drop * 2.0, tl - drop * 2.0] };
+                    let there = self.label_fades.borrow().shown(view, key);
+                    // (darker than the pattern it stands on)
+                    let ink = Color32::from_rgb((f32::from(a.color[0]) * 0.62) as u8, (f32::from(a.color[1]) * 0.62) as u8, (f32::from(a.color[2]) * 0.62) as u8);
+                    crate::map_detail::FeatureName {
+                        name: key, text: galley, scale, places,
+                        ink: if graded { ink } else { col }, halo: Color32::from_white_alpha(200),
+                        opacity: fade * painter.opacity(), wanted: held || room > if there { 0.95 } else { 1.05 }, held,
+                    }
                 });
-                let gap = name.as_ref().map(|(tl, g)| [tl.x - 4.0, tl.y - 2.0, tl.x + g.size().x + 4.0, tl.y + g.size().y + 2.0]);
+                let gap = name.as_ref().filter(|n| n.held || self.label_fades.borrow().visible(view, key)).map(|n| {
+                    let way = self.label_fades.borrow().way(view, key).map_or(0, usize::from).min(n.places.len() - 1);
+                    let (tl, e) = (n.places[way], n.text.size() * n.scale);
+                    [tl.x - 4.0, tl.y - 2.0, tl.x + e.x + 4.0, tl.y + e.y + 2.0]
+                });
+                // an area much of the view lies in steps back behind the map
+                let near = if graded { (bounds.width().min(bounds.height()) / vg.rect.width().min(vg.rect.height()).max(1.0) - 0.35).clamp(0.0, 1.0) } else { 0.0 };
+                let below = if graded { self.map_detail(vg).opacity(1) } else { 0.0 };
+                let pattern = col.gamma_multiply((1.0 - 0.35 * below) * (1.0 - 0.5 * near));
                 let clip = painter.clip_rect().expand(a.spacing * 0.7 + 4.0);
                 let (stripes, dots) = fill_pattern_in(&rings, a.pattern, a.spacing, a.angle, gap,
                     Some([clip.left(), clip.top(), clip.right(), clip.bottom()]));
                 for [p, q] in stripes {
-                    painter.line_segment([egui::pos2(p[0], p[1]), egui::pos2(q[0], q[1])], Stroke::new(HATCH_WIDTH, col));
+                    painter.line_segment([egui::pos2(p[0], p[1]), egui::pos2(q[0], q[1])], Stroke::new(HATCH_WIDTH, pattern));
                 }
                 for p in dots {
-                    painter.circle_filled(egui::pos2(p[0], p[1]), DOT_RADIUS, col);
+                    painter.circle_filled(egui::pos2(p[0], p[1]), DOT_RADIUS, pattern);
                 }
-                if let Some((tl, galley)) = name {
-                    taken.push(egui::Rect::from_min_size(tl, galley.size()).expand(2.0));
-                    let halo = painter.layout_job(italic_job(&a.name, egui::FontId::proportional(NAME_PX), Color32::from_rgba_unmultiplied(255, 255, 255, 200)));
-                    for o in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
-                        painter.galley(tl + o, halo.clone(), Color32::WHITE);
-                    }
-                    painter.galley(tl, galley, Color32::WHITE);
-                }
+                names.extend(name);
             }
             if a.pattern == Pattern::Solid && !selected && !editing { continue; }
             // the outlines, broken where they leave the view or wrap

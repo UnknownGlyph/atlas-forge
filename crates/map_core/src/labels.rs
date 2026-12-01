@@ -160,8 +160,8 @@ fn room(runs: &[Run], um: f64, c: [f64; 3]) -> f64 {
 }
 
 /// The best line along direction `angle` (radians) through the rings
-/// (already in the plane): its points, the room across it and how large
-/// the name can be.
+/// (already in the plane): its points, the room across it and how good it
+/// is (how large the name can be, less for a steep one).
 fn along(rings: &[Vec<P2>], angle: f64, em: f64) -> Option<(Vec<P2>, f64, f64)> {
     const N: usize = 32;
     let (dy, dx) = angle.sin_cos();
@@ -204,7 +204,6 @@ fn along(rings: &[Vec<P2>], angle: f64, em: f64) -> Option<(Vec<P2>, f64, f64)> 
     // nearly as large a name the longest
     struct Try {
         score: f64,
-        size: f64,
         len: f64,
         p: usize,
         q: usize,
@@ -233,7 +232,7 @@ fn along(rings: &[Vec<P2>], angle: f64, em: f64) -> Option<(Vec<P2>, f64, f64)> 
                 let size = name_size(len, h, em);
                 let score = size * [1.04, 1.02, 1.0][k];
                 top = top.max(score);
-                tries.push(Try { score, size, len, p, q, c, h });
+                tries.push(Try { score, len, p, q, c, h });
             }
         }
     }
@@ -241,7 +240,7 @@ fn along(rings: &[Vec<P2>], angle: f64, em: f64) -> Option<(Vec<P2>, f64, f64)> 
         return None;
     }
     let best = tries.iter().filter(|t| t.score >= top * 0.97).max_by(|a, b| a.len.total_cmp(&b.len).then(a.score.total_cmp(&b.score)))?;
-    let (f, h, size) = (best.c, best.h, best.size);
+    let (f, h, score) = (best.c, best.h, best.score * level_claim(angle + best.c[1].atan()));
     let runs = &chain[best.p..=best.q];
     let um = (runs[0].u + runs[runs.len() - 1].u) * 0.5;
     let (u0, u1) = (runs[0].u - du * 0.5, runs[runs.len() - 1].u + du * 0.5);
@@ -252,7 +251,13 @@ fn along(rings: &[Vec<P2>], angle: f64, em: f64) -> Option<(Vec<P2>, f64, f64)> 
             [u * dx - v * dy, u * dy + v * dx]
         })
         .collect();
-    Some((pts, h, size))
+    Some((pts, h, score))
+}
+
+/// What a line's steepness (radians) leaves of its claim: names are read
+/// level, so a steep one has to be a good deal larger.
+fn level_claim(steep: f64) -> f64 {
+    1.0 - 0.34 * (steep.abs().to_degrees() / 60.0).min(1.2)
 }
 
 /// Level, slanted and bent lines through the middles of `runs` (as
@@ -463,6 +468,22 @@ impl LabelCache {
 mod tests {
     use super::*;
     use crate::sample::grid_world;
+
+    #[test]
+    fn a_name_on_squarish_land_is_level() {
+        // a square leaning a little to its diagonal: the long axis runs steeply
+        let ring = vec![[0.0, 0.0], [9.0, 1.0], [11.0, 11.0], [2.0, 10.0]];
+        let poly = PlanarPolygon { outer: ring, holes: vec![] };
+        let path = path_through(&poly, [5.5, 5.5], 7.0).unwrap();
+        let (a, b) = (path.plane_at(0.0), path.plane_at(path.length()));
+        let steep = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees().abs();
+        assert!(steep < 20.0, "{steep}");
+        // a long steep land is still followed
+        let poly = PlanarPolygon { outer: vec![[0.0, 0.0], [1.2, 0.0], [7.2, 12.0], [6.0, 12.0]], holes: vec![] };
+        let path = path_through(&poly, [3.6, 6.0], 5.0).unwrap();
+        let (a, b) = (path.plane_at(0.0), path.plane_at(path.length()));
+        assert!((b[1] - a[1]).atan2(b[0] - a[0]).to_degrees().abs() > 30.0);
+    }
 
     #[test]
     fn incremental_equals_full_recompute() {

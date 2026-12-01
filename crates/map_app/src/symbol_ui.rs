@@ -82,7 +82,7 @@ impl App {
     /// Draw the symbols shown in the current year (all of them, the others
     /// faint, with the symbol tool), recording where each is. `taken`
     /// collects their boxes so labels drawn after keep clear.
-    pub fn draw_symbols(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes, layer: &crate::draw_layers::LayerFeatures) {
+    pub fn draw_symbols(&self, painter: &egui::Painter, vg: &ViewGeom, marks_of: &[crate::map_detail::CityMark], taken: &mut crate::label_boxes::LabelBoxes, names: &mut Vec<crate::map_detail::FeatureName>, layer: &crate::draw_layers::LayerFeatures) {
         let editing = self.tool == Tool::Symbol;
         let detail = self.map_detail(vg);
         let mut rects = Vec::new();
@@ -92,9 +92,9 @@ impl App {
             if !shown && !editing {
                 continue;
             }
-            // mountains come in with the second rank of the land, softly
+            // mountains and the like come in with the second rank of the land, softly
             let coming = if !editing && self.selected_sym != Some(*id)
-                && matches!(s.kind, SymbolKind::Peak | SymbolKind::Volcano | SymbolKind::Pass)
+                && matches!(s.kind, SymbolKind::Peak | SymbolKind::Volcano | SymbolKind::Pass | SymbolKind::Port | SymbolKind::Lighthouse | SymbolKind::Mine | SymbolKind::Temple)
             {
                 detail.opacity(1)
             } else {
@@ -128,23 +128,38 @@ impl App {
                 rect
             };
             let mut r = rect.expand(2.0);
-            if !s.name.is_empty() {
+            // (one that marks a city: the city's own symbol and name are there)
+            let city = marks_of.iter().find(|m| m.stays && m.at.distance(pos) < 3.0);
+            if city.is_none() {
+                taken.push(r);
+            }
+            let said = !editing && detail.graded() && city.and_then(|m| self.doc.entities.get(&m.id)).is_some_and(|e| e.name == s.name);
+            if !s.name.is_empty() && !said {
                 let font = egui::FontId::proportional((s.size * 1.5).max(9.0));
-                let galley = painter.layout_no_wrap(s.name.clone(), font.clone(), c32(s.color).gamma_multiply(fade));
+                let galley = painter.layout_no_wrap(s.name.clone(), font, c32(s.color));
                 let extent = match s.name_place {
                     map_core::symbol::NamePlace::Left | map_core::symbol::NamePlace::Right => rect.width(),
                     _ => rect.height(),
                 } * 0.5;
-                let [x, y] = s.name_place.top_left([pos.x, pos.y], extent, galley.size().x, galley.size().y, 3.0);
-                let tl = egui::pos2(x, y);
-                let halo = painter.layout_no_wrap(s.name.clone(), font, Color32::from_rgba_unmultiplied(255, 255, 255, 190));
-                for o in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
-                    painter.galley(tl + o, halo.clone(), Color32::WHITE);
+                let held = editing || self.selected_sym == Some(*id) || !detail.graded();
+                let place = |at: map_core::symbol::NamePlace, reach: f32| {
+                    let [x, y] = at.top_left([pos.x, pos.y], reach, galley.size().x, galley.size().y, 3.0);
+                    egui::pos2(x, y)
+                };
+                // where it is meant to be, else on another side
+                let mut places = vec![place(s.name_place, extent)];
+                if !held {
+                    use map_core::symbol::NamePlace::{Above, Below, Left, Right};
+                    places.extend([Right, Left, Above, Below].into_iter().filter(|p| *p != s.name_place).map(|p| {
+                        place(p, if matches!(p, Left | Right) { rect.width() } else { rect.height() } * 0.5)
+                    }));
                 }
-                r = r.union(Rect::from_min_size(tl, galley.size()));
-                painter.galley(tl, galley, Color32::WHITE);
+                r = r.union(Rect::from_min_size(places[0], galley.size()));
+                names.push(crate::map_detail::FeatureName {
+                    name: crate::label_fade::Name::Symbol(*id), scale: 1.0, places, text: galley, ink: c32(s.color),
+                    halo: Color32::from_white_alpha(190), opacity: if shown { 1.0 } else { 0.35 } * painter.opacity(), wanted: held || coming > 0.5, held,
+                });
             }
-            taken.push(r);
             rects.push((*id, r));
             if editing {
                 let strong = self.selected_sym == Some(*id);

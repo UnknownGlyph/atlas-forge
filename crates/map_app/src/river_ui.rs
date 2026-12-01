@@ -56,6 +56,33 @@ use crate::view::ViewGeom;
 use eframe::egui::{self, Color32, RichText, Stroke};
 use map_core::geom::{self, LonLat};
 
+/// The part of a line on screen from `a` to `b` along it (px), which must
+/// lie on it.
+fn part_of(path: &[[f32; 2]], a: f32, b: f32) -> Option<Vec<[f32; 2]>> {
+    if a < 0.0 {
+        return None;
+    }
+    let mut out: Vec<[f32; 2]> = Vec::new();
+    let mut at = 0.0f32;
+    for w in path.windows(2) {
+        let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+        let d = dx.hypot(dy);
+        let point = |s: f32| [w[0][0] + dx * s / d, w[0][1] + dy * s / d];
+        if d > 0.0 && at + d >= a {
+            if out.is_empty() {
+                out.push(point(a - at));
+            }
+            if at + d >= b {
+                out.push(point(b - at));
+                return Some(out);
+            }
+            out.push(w[1]);
+        }
+        at += d;
+    }
+    None
+}
+
 impl App {
     /// Select tool: a click on a city's point selects it.
     pub fn city_select_click(&mut self, p: LonLat, tol: f64, detail: crate::map_detail::Detail) -> bool {
@@ -201,16 +228,25 @@ impl App {
     }
 
     /// Names written along their rivers and routes (where switched on and
-    /// the line is long enough on screen); `taken` gets their glyphs' boxes.
-    pub fn draw_line_names(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes) {
+    /// the line is long enough on screen): at the middle of it, or at another
+    /// place along it that is in the view and clear of the other names.
+    /// `taken` gets their glyphs' boxes.
+    pub fn draw_line_names(&self, painter: &egui::Painter, vg: &ViewGeom, marks: &[crate::map_detail::CityMark], taken: &mut crate::label_boxes::LabelBoxes) {
+        use crate::label_fade::{share_inside, Name};
         use map_core::path_text::{along_path, NAME_PX};
         let detail = self.map_detail(vg);
+        let graded = detail.graded();
+        let view = vg.kind.index();
+        let mut dots = crate::label_boxes::LabelBoxes::default();
+        dots.extend(marks.iter().filter(|m| m.stays && m.rank <= 1).map(crate::map_detail::CityMark::rect));
+        let fades = &mut *self.label_fades.borrow_mut();
         for (id, r) in self.doc.rivers.iter().filter(|(id, r)| r.show_name && !r.name.is_empty() && !r.hidden
             && !self.doc.group_hides(**id)) {
             let shown = self.line_opacity(*id, r, detail);
             if shown < 0.01 {
                 continue;
             }
+            let name = Name::Line(*id);
             // as see-through as its layer
             let mut layer = painter.clone();
             layer.multiply_opacity(self.doc.group_opacity(*id) * shown);
@@ -240,15 +276,69 @@ impl App {
             let galleys: Vec<_> = glyphs.iter().map(|g| painter.layout_job(job(g, colour))).collect();
             let widths: Vec<f32> = galleys.iter().map(|g| g.size().x).collect();
             let width = r.route.map_or(2.0, |st| st.width);
-            let Some(places) = along_path(&path, &widths, NAME_PX * 0.6 + width * 0.5) else { continue };
+            let offset = NAME_PX * 0.6 + width * 0.5;
             // (it fades in as the line grows long enough to carry it)
             let total: f32 = widths.iter().sum();
-            let strength = ((len(&path) / total.max(1.0) - 1.1) / 0.2).clamp(0.0, 1.0);
-            if strength < 0.01 {
-                continue;
-            }
+            let long = len(&path);
+            let boxes_of = |places: &[([f32; 2], f32)]| -> Vec<egui::Rect> {
+                places.iter().zip(&galleys).map(|(([x, y], _), g)| egui::Rect::from_center_size(egui::pos2(*x, *y), egui::Vec2::splat(g.size().x.max(g.size().y)))).collect()
+            };
+            let (places, opacity) = if graded {
+                let reach = vg.rect.shrink(4.0);
+                // stretches of the line about points a fixed part along it, so
+                // that a name stays with its place as the map moves
+                let stretch = |way: u8| {
+                    let k = way / 2;
+                    let (level, i) = match k { 0 => (2.0, 1.0), 1..=2 => (4.0, f32::from(k) * 2.0 - 1.0), 3..=6 => (8.0, f32::from(k - 3) * 2.0 + 1.0), _ => (16.0, f32::from(k - 7) * 2.0 + 1.0) };
+                    let mid = long * i / level;
+                    let half = total * 0.56;
+                    let piece = part_of(&path, mid - half, mid + half)?;
+                    let places = along_path(&piece, &widths, if way % 2 == 0 { offset } else { -offset })?;
+                    let boxes = boxes_of(&places);
+                    Some((places, boxes))
+                };
+                let count = if long > total * 20.0 { 30u8 } else if long > total * 8.0 { 14 } else if long > total * 4.0 { 6 } else { 2 };
+                let mut order: Vec<u8> = (0..count).collect();
+                let last = fades.way(view, name);
+                if let Some(w) = last {
+                    order.retain(|o| *o != w);
+                    order.insert(0, w);
+                }
+                let clear = order.iter().copied().find_map(|way| {
+                    let (places, boxes) = stretch(way)?;
+                    let all = boxes.iter().fold(egui::Rect::NOTHING, |a, b| a.union(*b));
+                    let enough = share_inside(all, reach) > if last == Some(way) { 0.6 } else { 0.95 };
+                    (enough && !boxes.iter().any(|b| taken.intersects(*b) || dots.intersects(*b))).then_some((way, places, boxes))
+                });
+                let wanted = clear.is_some() && shown > 0.5 && long > total * if fades.shown(view, name) { 1.25 } else { 1.4 };
+                let opacity = fades.offer(view, name, if wanted { 1.0 } else { 0.0 }, false);
+                if opacity < 0.01 {
+                    continue;
+                }
+                match clear {
+                    Some((way, places, boxes)) => {
+                        if wanted {
+                            fades.set_way(view, name, way);
+                            taken.extend(boxes);
+                        }
+                        (places, opacity)
+                    }
+                    None => match last.and_then(&stretch) {
+                        Some((places, _)) => (places, opacity),
+                        None => continue,
+                    },
+                }
+            } else {
+                let Some(places) = along_path(&path, &widths, offset) else { continue };
+                let strength = ((long / total.max(1.0) - 1.1) / 0.2).clamp(0.0, 1.0);
+                if strength < 0.01 {
+                    continue;
+                }
+                taken.extend(boxes_of(&places));
+                (places, strength)
+            };
             let mut faded = painter.clone();
-            faded.multiply_opacity(strength);
+            faded.multiply_opacity(opacity);
             let painter = &faded;
             for ((g, galley), ([x, y], turn)) in glyphs.iter().zip(galleys).zip(places) {
                 let angle = -turn.to_radians();
@@ -262,8 +352,10 @@ impl App {
                     painter.add(egui::epaint::TextShape::new(tl + o, halo.clone(), Color32::WHITE).with_angle(angle));
                 }
                 painter.add(egui::epaint::TextShape::new(tl, galley, colour).with_angle(angle));
-                taken.push(egui::Rect::from_center_size(centre, egui::Vec2::splat(half.x.max(half.y) * 2.0)));
             }
+        }
+        if fades.moving() {
+            painter.ctx().request_repaint();
         }
     }
 
@@ -558,4 +650,20 @@ pub(crate) fn densify_ll(pts: &[LonLat]) -> Vec<LonLat> {
         out.push(LonLat::new(geom::wrap_lon(l[0]), l[1]));
     }
     out
+}
+
+#[cfg(test)]
+mod stretch_tests {
+    use super::part_of;
+
+    #[test]
+    fn a_stretch_of_a_line_is_as_long_as_asked() {
+        let path = [[0.0, 0.0], [10.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+        assert_eq!(part_of(&path, 4.0, 13.0), Some(vec![[4.0, 0.0], [10.0, 0.0], [10.0, 3.0]]));
+        // within one segment
+        assert_eq!(part_of(&path, 2.0, 5.0), Some(vec![[2.0, 0.0], [5.0, 0.0]]));
+        // and it lies on the line
+        assert_eq!(part_of(&path, -1.0, 5.0), None);
+        assert_eq!(part_of(&path, 15.0, 21.0), None);
+    }
 }

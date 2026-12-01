@@ -35,6 +35,7 @@ impl App {
     pub fn draw_annotations(&self, painter: &egui::Painter, vg: &ViewGeom, taken: &mut crate::label_boxes::LabelBoxes, layer: &crate::draw_layers::LayerFeatures) {
         let editing = self.tool == Tool::Label;
         let zoom = (vg.px_per_deg() / Annotation::REF_PX_PER_DEG) as f32;
+        let graded = self.map_detail(vg).graded();
         let mut rects = Vec::new();
         for id in &layer.annotations {
             let a = &self.doc.annotations[id];
@@ -43,6 +44,12 @@ impl App {
                 continue;
             }
             let mut size = a.size * zoom;
+            // close up it grows ever more slowly (a name is not a billboard),
+            // far out it fades before it is too small to read
+            let strength = if graded && !editing { ((size - 5.0) / 2.5).clamp(0.0, 1.0) } else { 1.0 };
+            if graded && !editing && size > 20.0 {
+                size = 20.0 * (size / 20.0).powf(0.38);
+            }
             if size < 5.0 {
                 // too small to read at this scale; still grabbable while editing
                 if !editing {
@@ -51,7 +58,7 @@ impl App {
                 size = 5.0;
             }
             let Some(pos) = vg.to_screen(a.at) else { continue };
-            let colour = Color32::from_rgba_unmultiplied(a.color[0], a.color[1], a.color[2], a.color[3]).gamma_multiply(if a.hidden { 0.35 } else { 1.0 });
+            let colour = Color32::from_rgba_unmultiplied(a.color[0], a.color[1], a.color[2], a.color[3]).gamma_multiply(if a.hidden { 0.35 } else { strength });
             // Rasterize at a bounded size and scale the glyph mesh. Extremely
             // magnified text should not allocate a new atlas for each wheel tick.
             let raster_size = crate::label_ui::quantised(size.min(72.0));
@@ -90,7 +97,7 @@ impl App {
                     shape.pos = tl;
                     shape
                 };
-                let halo = painter.layout_job(job(g, Color32::from_rgba_unmultiplied(255, 255, 255, 170)));
+                let halo = painter.layout_job(job(g, Color32::from_rgba_unmultiplied(255, 255, 255, 170).gamma_multiply(strength)));
                 let halo = make_shape(halo, Color32::WHITE);
                 for o in [Vec2::new(-1.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.0, 1.0)] {
                     let mut outline = halo.clone();

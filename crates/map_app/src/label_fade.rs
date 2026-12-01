@@ -7,6 +7,7 @@
 //! place: each name keeps the way it was laid, and one shown for a while is
 //! laid before a new one that is not much bigger.
 
+use map_core::doc::LineId;
 use map_core::EntityId;
 use std::collections::HashMap;
 
@@ -21,6 +22,16 @@ pub enum Name {
     Country(EntityId),
     Region(EntityId),
     City(EntityId),
+    /// A city's symbol.
+    Dot(EntityId),
+    /// The name along a river or a route.
+    Line(LineId),
+    /// A drawn area's name.
+    Area(LineId),
+    /// The name beside a symbol.
+    Symbol(LineId),
+    /// The line saying where the view is.
+    Place,
 }
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -1,6 +1,6 @@
 //! Pictures of the interface itself, drawn off screen as its window draws it
 //! (map, names, panels), during a zoom with the mouse wheel:
-//!   ATLAS_FILM_OUT=<folder> [ATLAS_BENCH_WORLD=<project.atlas>] [ATLAS_FILM_LAYER=<id>] [ATLAS_FILM_GLOBE=1] [ATLAS_FILM_AT=x,y] [ATLAS_FILM_FINE=1 without a project]
+//!   ATLAS_FILM_OUT=<folder> [ATLAS_BENCH_WORLD=<project.atlas>] [ATLAS_FILM_LAYER=<id>] [ATLAS_FILM_GLOBE=1] [ATLAS_FILM_AT=x,y] [ATLAS_FILM_STATIONS=lon,lat,scale;…] [ATLAS_FILM_FINE=1 without a project]
 //!     cargo test --release -p map_app --bin atlas -- --ignored interface_film --nocapture
 //! A manual look at how things come and go; needs a graphics device.
 
@@ -139,6 +139,26 @@ fn interface_film() {
         step(&mut app, vec![], None);
     }
     // (the globe's rectangle is the whole canvas)
+    // places to look at instead of a zoom: longitude, latitude and the zoom
+    // against the whole map, each left to settle
+    if let Ok(stations) = std::env::var("ATLAS_FILM_STATIONS") {
+        // (the project's opening view may show a part of the map)
+        let mut whole = app.cam2d;
+        whole.fit_bounds(f64::from(app.last_flat_rect.width()), f64::from(app.last_flat_rect.height()), whole.proj.bounds());
+        for (i, station) in stations.split(';').enumerate() {
+            let v: Vec<f64> = station.split(',').map(|x| x.trim().parse().expect("lon,lat,scale")).collect();
+            app.cam2d.zoom = whole.zoom * v[2];
+            app.cam2d.centre_on(map_core::LonLat::new(v[0], v[1]));
+            app.nav_touched = true;
+            for k in 0..45 {
+                let name = format!("station-{i:02}");
+                step(&mut app, vec![], (k == 44).then_some(name.as_str()));
+            }
+        }
+        app.on_exit();
+        crate::shutdown::finish();
+        return;
+    }
     let centre = if app.last_flat_rect.is_positive() { app.last_flat_rect.center() } else { egui::pos2(570.0, 450.0) };
     let cursor = std::env::var("ATLAS_FILM_AT").ok().and_then(|at| {
         let (x, y) = at.split_once(',')?;
