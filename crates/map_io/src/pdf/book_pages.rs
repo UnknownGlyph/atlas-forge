@@ -1,3 +1,12 @@
+//! A world-book publication (`crate::dossier`) set as A4 PDF pages (794 ×
+//! 1123 units, margins of 54): headings, paragraphs with styled spans
+//! wrapped to the column, pictures from the project's assets, and tables,
+//! paragraphs flowing line by line onto new pages and tables breaking
+//! between rows (a row too tall for a page is split). Text is drawn as
+//! glyph outlines from the bundled or a system font, with a symbol font
+//! (when one is found) for what it lacks (no fonts are embedded); page
+//! content is compressed.
+
 use super::{text, Face, Faces, Page, Setting, PT};
 use crate::dossier::{asset_id, Block, Paragraph, Publication, Span};
 use std::{

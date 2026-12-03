@@ -22,7 +22,7 @@ fn a_world_with_countries_rivers_and_capitals() {
     // countries hold all the land; names are different
     let countries: Vec<_> = d.countries();
     assert_eq!(countries.len(), rep.countries);
-    assert!(rep.countries >= 8 && rep.countries <= 14, "{}", rep.countries);
+    assert_eq!(rep.countries, 14, "the countries asked for");
     let names: HashSet<&str> = countries.iter().map(|e| d.entities[e].name.as_str()).collect();
     assert_eq!(names.len(), countries.len());
     for (f, x) in d.topo.faces.iter() {
@@ -119,4 +119,105 @@ fn a_world_with_a_history() {
     let names: Vec<&str> = d.countries().iter().map(|e| d.entities[e].name.as_str()).collect();
     let uniq: HashSet<&str> = names.iter().copied().collect();
     assert_eq!(uniq.len(), names.len(), "{names:?}");
+}
+
+/// The distance (degrees, flat near `p`) from `p` to the segment `a`–`b`.
+fn to_segment(p: map_core::geom::LonLat, a: map_core::geom::LonLat, b: map_core::geom::LonLat) -> f64 {
+    let k = p.lat.to_radians().cos();
+    let (ax, ay, bx, by) = ((a.lon - p.lon) * k, a.lat - p.lat, (b.lon - p.lon) * k, b.lat - p.lat);
+    let (dx, dy) = (bx - ax, by - ay);
+    let t = if dx * dx + dy * dy > 0.0 { (-(ax * dx + ay * dy) / (dx * dx + dy * dy)).clamp(0.0, 1.0) } else { 0.0 };
+    (ax + t * dx).hypot(ay + t * dy)
+}
+
+/// Points every `step` degrees along a line.
+fn along_line(pts: &[map_core::geom::LonLat], step: f64) -> Vec<map_core::geom::LonLat> {
+    let mut out = Vec::new();
+    for w in pts.windows(2) {
+        let n = ((w[1].lon - w[0].lon).hypot(w[1].lat - w[0].lat) / step).ceil().max(1.0) as usize;
+        out.extend((0..n).map(|i| {
+            let t = i as f64 / n as f64;
+            map_core::geom::LonLat::new(w[0].lon + (w[1].lon - w[0].lon) * t, w[0].lat + (w[1].lat - w[0].lat) * t)
+        }));
+    }
+    out.extend(pts.last().copied());
+    out
+}
+
+/// Over a dozen seeds: the countries asked for, sizes that vary as real
+/// ones do (a few large, many smaller), great rivers that often part two
+/// countries, and capitals that stand by a river rather than in the
+/// geometric middle. The figures are printed (`--nocapture`); river length
+/// is measured along the rivers, to the border lines.
+#[test]
+fn countries_asked_for_sizes_that_vary_and_rivers_that_part_them() {
+    use map_core::geom::LonLat;
+    use std::collections::HashMap;
+    let (mut exact, mut cv_sum, mut along, mut river_pts, mut by_river, mut capitals, mut smallest, mut ms) = (0, 0.0, 0usize, 0usize, 0usize, 0usize, f64::MAX, 0.0);
+    let mut missing = 0;
+    let seeds = 1..=12u64;
+    let runs = seeds.clone().count() as f64;
+    for seed in seeds {
+        let (d, rep) = generate(&WorldSpec { seed, countries: 24, rivers: 12, ..WorldSpec::default() }).unwrap();
+        ms += rep.ms;
+        exact += usize::from(rep.countries == 24);
+        let areas = d.areas_by_entity();
+        let a: Vec<f64> = d.countries().iter().map(|e| areas.get(e).copied().unwrap_or(0.0)).collect();
+        let mean = a.iter().sum::<f64>() / a.len() as f64;
+        cv_sum += (a.iter().map(|x| (x - mean).powi(2)).sum::<f64>() / a.len() as f64).sqrt() / mean;
+        smallest = a.iter().map(|x| x / mean).fold(smallest, f64::min);
+        // the segments of borders between two countries, by whole degree
+        let mut border: HashMap<(i32, i32), Vec<(LonLat, LonLat)>> = HashMap::new();
+        for e in d.topo.edges.values() {
+            let (l, r) = (d.owner.get(&e.left), d.owner.get(&e.right));
+            if l.is_some() && r.is_some() && l != r {
+                for w in d.topo.edge_full(e).windows(2) {
+                    let m = LonLat::new((w[0].lon + w[1].lon) * 0.5, (w[0].lat + w[1].lat) * 0.5);
+                    border.entry((m.lon.floor() as i32, m.lat.floor() as i32)).or_default().push((w[0], w[1]));
+                }
+            }
+        }
+        let near = |p: LonLat, deg: f64| {
+            let (i, j) = (p.lon.floor() as i32, p.lat.floor() as i32);
+            (-1..=1).any(|di| (-1..=1).any(|dj| border.get(&(i + di, j + dj)).is_some_and(|v| v.iter().any(|(a, b)| to_segment(p, *a, *b) < deg))))
+        };
+        let samples: Vec<LonLat> = d.rivers.values().flat_map(|r| along_line(&r.pts, 0.05)).collect();
+        river_pts += samples.len();
+        along += samples.iter().filter(|p| near(**p, 0.3)).count();
+        for x in d.entities.values().filter(|x| x.kind == EntityKind::City) {
+            let at = x.pos.unwrap();
+            capitals += 1;
+            by_river += usize::from(d.rivers.values().any(|r| r.pts.windows(2).any(|w| to_segment(at, w[0], w[1]) < 0.6)));
+        }
+        missing += rep.countries - rep.cities.min(rep.countries);
+    }
+    let along = along as f64 / river_pts as f64;
+    let by_river = by_river as f64 / capitals as f64;
+    eprintln!(
+        "exactly the countries asked for: {exact}/{runs}; size variation (cv) {:.2}; smallest / mean {smallest:.2}; river length on a border {:.0}%; capitals by a river {:.0}%; {missing} countries without a capital; {:.0} ms a world",
+        cv_sum / runs, along * 100.0, by_river * 100.0, ms / runs
+    );
+    assert_eq!(missing, 0, "a capital in every country");
+    // (before: 8 of 12 worlds had all the countries asked for, cv 0.43,
+    // 4% of the rivers' length on a border, 6% of capitals by a river)
+    assert_eq!(exact as f64, runs);
+    assert!(cv_sum / runs > 0.48 && smallest > 0.03, "sizes: cv {:.2}, smallest {smallest:.2}", cv_sum / runs);
+    assert!(along > 0.08, "rivers on borders {along:.2}");
+    assert!(by_river > 0.12, "capitals by a river {by_river:.2}");
+}
+
+/// Many countries on few landmasses: as many distinct countries as asked
+/// for, each with land (seeds are distinct cells); and land too broken for
+/// any country stays on the map, unclaimed.
+#[test]
+fn many_countries_and_land_too_small_for_any() {
+    let (d, rep) = generate(&WorldSpec { seed: 2, countries: 300, rivers: 0, continents: 1, land: 0.45, ..WorldSpec::default() }).unwrap();
+    d.topo.validate().unwrap();
+    assert_eq!(rep.countries, 300);
+    assert!(d.countries().iter().all(|e| !d.faces_of(*e).is_empty()), "a country with no land");
+    if let Ok((d, rep)) = generate(&WorldSpec { seed: 2, countries: 5, rivers: 0, continents: 8, land: 0.004, ..WorldSpec::default() }) {
+        d.topo.validate().unwrap();
+        assert!(rep.countries == 0 || d.countries().len() == rep.countries);
+        assert!(d.topo.faces.values().any(|f| f.kind == FaceKind::Land), "the land is kept");
+    }
 }

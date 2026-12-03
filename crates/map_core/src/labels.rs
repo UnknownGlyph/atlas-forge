@@ -15,7 +15,8 @@ use crate::change::ChangeSet;
 use crate::doc::{Document, EntityId, EntityKind, PlanarPolygon};
 use crate::geom::{self, LonLat, P2};
 use crate::topo::BACKGROUND;
-use std::collections::BTreeMap;
+use crate::topo::FaceId;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A name's glyph size for the room across its line (as a share of it).
 pub const ROOM: f64 = 0.55;
@@ -383,12 +384,53 @@ impl Document {
         if x.parent.is_some() {
             return None;
         }
-        let em = name_em(&x.name);
-        if em <= 0.0 {
+        if name_em(&x.name) <= 0.0 {
             return None;
         }
-        let tree: std::collections::HashSet<crate::topo::FaceId> = self.faces_of_tree(e).into_iter().collect();
-        let polys = if tree.len() == self.faces_of(e).len() { self.dissolve(e) } else { self.dissolve_faces(&tree) };
+        let tree: HashSet<FaceId> = self.faces_of_tree(e).into_iter().collect();
+        self.label_path_over(e, &tree)
+    }
+
+    /// The lines of many countries at once (`None` where there is none):
+    /// the land of every country is gathered in one pass over the owners
+    /// rather than one pass per country, and the lines are worked out on
+    /// all cores. Ten thousand countries took ten seconds one at a time,
+    /// nearly all of it in those passes.
+    pub fn label_paths(&self, ids: &[EntityId]) -> Vec<(EntityId, Option<LabelPath>)> {
+        if ids.len() < 24 {
+            return ids.iter().map(|e| (*e, self.label_path(*e))).collect();
+        }
+        let wanted: HashSet<EntityId> = ids.iter().copied().collect();
+        let mut tops: HashMap<EntityId, EntityId> = HashMap::new();
+        let mut land: HashMap<EntityId, HashSet<FaceId>> = HashMap::new();
+        for (f, o) in self.owner.iter() {
+            let top = *tops.entry(*o).or_insert_with(|| self.top_ancestor(*o));
+            if wanted.contains(&top) {
+                land.entry(top).or_default().insert(*f);
+            }
+        }
+        let empty = HashSet::new();
+        let one = |e: EntityId| {
+            let x = self.entities.get(&e)?;
+            if x.parent.is_some() || name_em(&x.name) <= 0.0 {
+                return None;
+            }
+            self.label_path_over(e, land.get(&e).unwrap_or(&empty))
+        };
+        let workers = std::thread::available_parallelism().map_or(4, |n| n.get()).min(ids.len().div_ceil(64)).max(1);
+        let chunk = ids.len().div_ceil(workers);
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = ids.chunks(chunk).map(|part| s.spawn(move || part.iter().map(|e| (*e, one(*e))).collect::<Vec<_>>())).collect();
+            jobs.into_iter().flat_map(|j| j.join().expect("a label worker")).collect()
+        })
+    }
+
+    /// The line for a country's name over `tree`, its land with that of
+    /// everything under it.
+    fn label_path_over(&self, e: EntityId, tree: &HashSet<FaceId>) -> Option<LabelPath> {
+        let em = name_em(&self.entities.get(&e)?.name);
+        let tree: HashSet<FaceId> = tree.iter().copied().filter(|f| self.topo.faces.contains_key(f)).collect();
+        let polys = self.dissolve_faces(&tree);
         let r = self.radius();
         let area = |p: &PlanarPolygon| geom::spherical_area(&p.outer, r).abs();
         let best = polys.iter().map(|p| (p, area(p))).max_by(|a, b| a.1.total_cmp(&b.1));
@@ -431,15 +473,15 @@ impl LabelCache {
                 doc.countries()
             }
         };
-        let mut n = 0;
-        for e in todo {
-            self.paths.remove(&e);
-            if doc.entities.get(&e).is_some_and(|x| x.kind == EntityKind::Country) {
-                if let Some(p) = doc.label_path(e) {
-                    self.paths.insert(e, p);
-                }
+        let n = todo.len();
+        for e in &todo {
+            self.paths.remove(e);
+        }
+        let countries: Vec<EntityId> = todo.into_iter().filter(|e| doc.entities.get(e).is_some_and(|x| x.kind == EntityKind::Country)).collect();
+        for (e, p) in doc.label_paths(&countries) {
+            if let Some(p) = p {
+                self.paths.insert(e, p);
             }
-            n += 1;
         }
         self.paths.retain(|e, _| doc.entities.contains_key(e));
         self.src = Some(doc.clone());

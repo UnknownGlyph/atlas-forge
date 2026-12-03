@@ -34,7 +34,7 @@ fn every_advertised_operation_answers() {
         let name = op["op"].as_str().unwrap();
         assert_eq!(op["read_only"], true);
         let args = match name {
-            "entity.get" => json!({"id": e}),
+            "entity.get" | "entity.neighbours" | "entity.outline" => json!({"id": e}),
             "place.at" => json!({"lon": 0.0, "lat": 5.0}),
             "changes.between" => json!({"from": 1200, "to": 1800}),
             "preview.render" => json!({"path": dir.join("a.svg").display().to_string(), "width": 400, "height": 240}),

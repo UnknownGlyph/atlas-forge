@@ -1,5 +1,16 @@
+//! The model providers the assistant can use, and their connection settings.
+//!
+//! Each provider speaks one of four protocols ([`Api`]) and names the
+//! environment variable its key is read from; the hosted ones have a default
+//! address and model (a compatible gateway needs both given, Ollama a model). A key
+//! is never stored: it comes from the environment, or is typed in and kept
+//! in memory. [`Config::validate`] accepts only HTTPS addresses (plain HTTP
+//! for this machine alone), with no credentials, query or fragment in them.
+
 use url::{Host, Url};
 
+/// The request protocol: Gemini generateContent, Chat Completions, OpenAI
+/// Responses or Anthropic Messages.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Api {
     Gemini,
@@ -8,6 +19,7 @@ pub enum Api {
     Anthropic,
 }
 
+/// A provider preset (the order of the menu).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
 pub enum Provider {
@@ -21,6 +33,7 @@ pub enum Provider {
 }
 
 impl Provider {
+    /// Every provider, in menu order.
     pub const ALL: [Self; 7] = [
         Self::Gemini,
         Self::DeepSeek,
@@ -30,6 +43,7 @@ impl Provider {
         Self::Compatible,
         Self::Ollama,
     ];
+    /// Its identifier on the command line.
     pub fn id(self) -> &'static str {
         match self {
             Self::Gemini => "gemini",
@@ -41,9 +55,11 @@ impl Provider {
             Self::Ollama => "ollama",
         }
     }
+    /// The provider with this identifier.
     pub fn parse(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.id() == id)
     }
+    /// Its name as shown.
     pub fn name(self) -> &'static str {
         match self {
             Self::Gemini => "Gemini",
@@ -55,6 +71,7 @@ impl Provider {
             Self::Ollama => "本地 Ollama",
         }
     }
+    /// The protocol it speaks.
     pub fn api(self) -> Api {
         match self {
             Self::Gemini => Api::Gemini,
@@ -63,6 +80,7 @@ impl Provider {
             Self::DeepSeek | Self::OpenAiChat | Self::Compatible | Self::Ollama => Api::OpenAi,
         }
     }
+    /// Its default base address (none for a custom gateway).
     pub fn default_url(self) -> &'static str {
         match self {
             Self::Gemini => "https://generativelanguage.googleapis.com/v1beta",
@@ -73,6 +91,7 @@ impl Provider {
             Self::Ollama => "http://127.0.0.1:11434/v1",
         }
     }
+    /// Its default model (none for a custom gateway or Ollama).
     pub fn default_model(self) -> &'static str {
         match self {
             Self::Gemini => "gemini-4-hydrogen",
@@ -82,6 +101,7 @@ impl Provider {
             Self::Compatible | Self::Ollama => "",
         }
     }
+    /// The environment variable its key is read from by default.
     pub fn key_env(self) -> &'static str {
         match self {
             Self::Gemini => "GEMINI_API_KEY",
@@ -92,6 +112,8 @@ impl Provider {
             Self::Ollama => "OLLAMA_API_KEY",
         }
     }
+    /// Settings for this provider: the address and model given, else its
+    /// defaults; 24 turns and 240 seconds a request.
     pub fn configure(self, model: &str, endpoint: &str, key: &str, effort: Option<&str>) -> Config {
         let defaulted = |value: &str, fallback: &str| {
             if value.trim().is_empty() {
@@ -129,18 +151,27 @@ pub struct Config {
 }
 
 impl Config {
+    /// Settings for Gemini at its default address.
     pub fn gemini(model: &str, key: &str, effort: Option<&str>) -> Self {
         Provider::Gemini.configure(model, "", key, effort)
     }
+    /// Settings for DeepSeek at its default address.
     pub fn deepseek(model: &str, key: &str, effort: Option<&str>) -> Self {
         Provider::DeepSeek.configure(model, "", key, effort)
     }
+    /// The model and its reasoning effort, as shown.
     pub fn label(&self) -> String {
         match &self.effort {
             Some(effort) => format!("{}（{effort}）", self.model),
             None => self.model.clone(),
         }
     }
+    /// Check the settings before anything is sent: a valid address with a
+    /// host (a port and path allowed; no user, password, query or fragment),
+    /// HTTPS unless on this machine (localhost or a loopback address), a key
+    /// unless on this machine, a model (for Gemini a plain id after any
+    /// `models/`), no control characters in the address or key, positive
+    /// limits.
     pub fn validate(&self) -> Result<(), String> {
         let url = Url::parse(self.base_url.trim()).map_err(|_| "请填写有效的 API 地址。")?;
         if url.host().is_none()
@@ -183,6 +214,7 @@ impl Config {
         }
         Ok(())
     }
+    /// The full address of an endpoint (the base may already end with it).
     pub(crate) fn endpoint(&self, suffix: &str) -> String {
         let base = self.base_url.trim().trim_end_matches('/');
         if base.ends_with(suffix) {
@@ -191,6 +223,7 @@ impl Config {
             format!("{base}{suffix}")
         }
     }
+    /// The headers that carry the key (and Anthropic's API version).
     pub(crate) fn headers(&self) -> Vec<(String, String)> {
         let mut result = Vec::new();
         if self.api == Api::Anthropic {

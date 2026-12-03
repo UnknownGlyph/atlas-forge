@@ -69,7 +69,40 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `stats.table` | 该年各存续实体的面积与字段值，每个值注明来源（`recorded:1900`、`interpolated:1900-1950`、`derived:borders-1900` 等） |
 | `features.list` | 河流、线路（含长度）、符号、斜线区域、地图文字，及在该年是否显示（计入所在图层的显隐）；`layer` 为所在图层的名称，`style` 为所用命名样式的名称，没有时为 null |
 | `checks.run` | 拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段 |
+| `entity.neighbours` | 该年与之接壤的单位，按共同边界长度排序：边界公里数、占周长比例；另给海岸线长度、与无主陆地的边界长度和总周长 |
+| `entity.outline` | 该年领土的简化轮廓（Douglas–Peucker，`max_points` 默认 160，上限 2000）：每块的点列、面积，以及一个保证在陆地内部的点 `inside_point`，供规划划地、分裂或放置城市 |
+| `world.adjacency` | 该年所有接壤单位对及边界长度，供配色、联盟或战线规划 |
 | `preview.render` | 渲染 PNG / SVG 到 `path`（可选尺寸、`focus`、已保存版式、标题、图例与标注开关），并返回图中各国（名称位置与范围）、城市与符号的像素位置，使图像与对象 id 对应 |
+
+### 高级编辑
+
+以下编辑一次完成一件完整的事，都在私有草稿上从请求年份起生效，此前年份不变。MCP 名把点换成下划线，如 `edit_annex`。
+
+| 操作 | 内容 |
+|---|---|
+| `edit.annex` | `from` 整体并入 `to`：下级单位改隶，本身的陆地改归，`from` 于前一年终止（`end_from: false` 则保留） |
+| `edit.secede` | 从 `from` 分出新国 `name`：给 `units`（`from` 的下级单位）则按单位划出，否则按 `edit.transfer` 的区域参数（多边形、`east_of` 等）划地；新国从该年成立，可给 `color` |
+| `edit.set_capital` | `entity` 的首都设为已有城市 `city`，或在 `lon`、`lat` 新建名为 `name` 的城市 |
+| `edit.add_symbol` | 地图符号：`kind` 为 peak、volcano、pass、battle、camp、fort、capital、port、lighthouse、temple、mine、site、glyph 之一（glyph 用 `glyph` 给出一个字符），可给名称、图例、标注方位、大小、颜色；`from_year_only` 表示只从该年起显示 |
+| `edit.campaign` | 一场战役：`stages` 每段 `{points, strength}` 画成宽箭头，宽度按兵力比例在 3 与 `max_width`（默认 28）之间（米纳尔图的画法）；`battles` 每场 `{name, lon, lat, year?, note?}` 放战斗符号并写入时间轴事件。整场共用 `name` 作图例 |
+| `edit.add_route` | 线路样式扩展：`dash`（solid、dashed、dotted）、`arrow`、`broad`（宽箭头）、`deco`（none、teeth 战线齿、ticks 铁路短线、peaks 山脉、trees 林带）、`flip`（装饰朝向） |
+| `edit.auto_colour` | 按邻接关系为各单位自动配色，相邻单位颜色不同 |
+| `edit.set_theme` | `mode: political` 恢复政治配色；`mode: choropleth` 按字段 `field` 分级设色，`classes` 2–12，`method` 为 quantile 或 equal |
+| `edit.generate_world` | 只在空白世界中运行世界向导：`seed`、`countries`（≤400）、`continents`、`land`、`roughness`、`rivers`、`capitals`、命名风格 `style`（huaxia、western、nordic、desert、eastern、latin） |
+| `edit.delete` | 删除单位；仍有领土或下级时需 `force: true` |
+
+规划这些编辑时，先用 `entity.neighbours` 与 `world.adjacency` 了解相邻关系，用 `entity.outline` 的轮廓和 `inside_point` 选点，再用 `draft.changes` 核对影响。
+
+## 安全与限制
+
+接口可能由模型或外来脚本驱动，地图里的文字也会传给模型，因此每个请求都有上限：
+
+- **写文件。** `atlas-mcp` 默认只允许写入输出文件夹：打开工程所在的文件夹，`--blank`、`--demo` 时为当前文件夹，可用 `--out-dir <文件夹>` 指定。路径应为其中的相对路径，不能用 `..` 走出。不接受设备名（如 `NUL`、`COM1`）、NTFS 备用数据流（文件名中的冒号）及以空格或句点结尾的文件名。已存在且不是本会话写出的文件不会被覆盖，打开的原工程在任何模式下都不会被覆盖。`atlas-script` 由用户自己运行，路径不受输出文件夹限制，其余检查相同。
+- **坐标。** 经纬度必须是有限数，纬度在 ±90 内，经度在 ±720 内。
+- **大小。** 名称至多 200 字，备注至多 20000 字，单条线或多边形至多 100000 点，CSV 至多 16 MB，单次预览至多 4000 万像素（超出时按比例缩小），一次战役至多 200 段、200 场战斗。名称不能含控制字符，备注可含换行与制表符。
+- **次数。** 一个草稿最多记录 5000 次编辑，超过后拒绝新的编辑，防止模型陷入循环。
+
+AI 助手在此之上还会去掉预览请求里的路径、拒绝 `draft_save`，并限制对话轮数，结果始终作为草稿交给用户确认。
 
 ## 例子
 
@@ -97,10 +130,10 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 
 ## MCP
 
-`atlas-mcp <工程.atlas | --blank | --demo | --test-world>` 通过 stdio 提供查询和草稿编辑。它在启动时读入工程，之后的查询可以读取同一会话内已经修改的草稿。若要读取桌面软件刚保存的工程，请重启该服务器。
+`atlas-mcp <工程.atlas | --blank | --demo | --test-world> [--out-dir <文件夹>]` 通过 stdio 提供查询和草稿编辑。它在启动时读入工程，之后的查询可以读取同一会话内已经修改的草稿。若要读取桌面软件刚保存的工程，请重启该服务器。
 
 - 查询支持世界、地块、实体、年份、统计和地图预览。编辑支持放置城市、创建实体、改名、划分、划地、绘制海陆、增加事件等。用 `tools/list` 看实际列表，每个工具附带输入结构。
-- `draft_changes` 可检查影响，`draft_save` 把草稿写到另一个 `.atlas`。工作流可先让工具读取并报告，再由用户确认采用。
+- `draft_changes` 可检查影响，`draft_save` 把草稿写到输出文件夹中的另一个 `.atlas`（见[安全与限制](#安全与限制)）。工作流可先让工具读取并报告，再由用户确认采用。
 - `preview_render` 可以把 PNG 作为 MCP 图像返回。协议交互使用每行一条的 JSON-RPC 2.0，诊断信息写到 stderr。
 
 ### Codex 与 Claude Code

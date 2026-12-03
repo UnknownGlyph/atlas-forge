@@ -1,19 +1,38 @@
+//! One exchange with a model provider, in its own protocol (Gemini
+//! generateContent, Chat Completions, OpenAI Responses, Anthropic Messages).
+//!
+//! [`run`] sends the task with the map tools, carries out the tool calls the
+//! model makes on the session's draft, sends the results back, and repeats
+//! until a turn has no tool calls or the turn limit is reached. Where files
+//! are written is never left to the model: `draft_save` is not offered (and
+//! refused if called anyway) and a preview's path is removed, so a preview
+//! goes to a temporary picture the host chooses (deleted after a call that
+//! succeeds). The key is masked in the messages of error responses; it is
+//! sent in a header, never in the address.
+//! [`answer_help`] asks one question with no tools (the help assistant).
+
 use crate::{gemini_schema, shorten, Api, Config, Outcome, Step, Transport, SYSTEM};
 use map_api::Session;
 use serde_json::{json, Value};
 
+/// A tool call made by the model: tool name, call id (Gemini may omit it)
+/// and arguments.
 struct Call {
     name: String,
     id: Option<String>,
     args: Value,
 }
 
+/// What the model said in one turn: the items to replay in the history,
+/// its text, and its tool calls.
 struct Turn {
     history: Vec<Value>,
     text: Vec<String>,
     calls: Vec<Call>,
 }
 
+/// A conversation in one provider's protocol: where it is posted, the
+/// headers, and the request body, which carries the whole history.
 struct Conversation {
     api: Api,
     url: String,
@@ -21,6 +40,8 @@ struct Conversation {
     body: Value,
 }
 
+/// The map tools in the provider's format, without `draft_save` and
+/// without a preview's `path`.
 fn drawing_tools(api: Api) -> Vec<Value> {
     map_api::mcp::tool_specs().into_iter()
         .filter(|t| t["name"] != "draft_save")
@@ -42,6 +63,8 @@ fn drawing_tools(api: Api) -> Vec<Value> {
 }
 
 impl Conversation {
+    /// A first request: the system instructions and the user's prompt, the map
+    /// tools when `drawing`, and the reasoning effort where the protocol takes one.
     fn new(config: &Config, prompt: String, instructions: &str, drawing: bool) -> Self {
         let endpoint = match config.api {
             Api::Gemini => config.endpoint(&format!(
@@ -97,6 +120,8 @@ impl Conversation {
         self.body[field].as_array_mut().expect("history initialized with the prompt")
     }
 
+    /// The result of a tool call in the provider's format (an error marked as
+    /// such, in the text where the protocol has no flag).
     fn tool_reply(&self, call: &Call, text: String, error: bool) -> Value {
         match self.api {
             Api::Gemini => {
@@ -118,6 +143,8 @@ impl Conversation {
         }
     }
 
+    /// Add one turn's tool results to the history (one user message for Gemini
+    /// and Claude, separate items otherwise).
     fn append_replies(&mut self, replies: Vec<Value>) {
         match self.api {
             Api::Gemini => self.history().push(json!({"role":"user","parts":replies})),
@@ -127,6 +154,7 @@ impl Conversation {
     }
 }
 
+/// A tool result's text, prefixed when it is an error.
 fn marked(text: String, error: bool) -> String {
     if error {
         format!("错误：{text}")
@@ -135,6 +163,7 @@ fn marked(text: String, error: bool) -> String {
     }
 }
 
+/// A tool call read from an answer (a name always; an id except with Gemini).
 fn call(name: &Value, id: &Value, args: Value, api: Api) -> Result<Call, String> {
     let name = name
         .as_str()
@@ -148,6 +177,8 @@ fn call(name: &Value, id: &Value, args: Value, api: Api) -> Result<Call, String>
     Ok(Call { name, id, args })
 }
 
+/// A call's arguments, given as an object or a JSON string; anything else
+/// becomes `null`, which the tool then refuses.
 fn arguments(value: &Value) -> Value {
     // Some compatibility gateways return an object directly. Invalid
     // arguments become a tool error, so a malformed call cannot edit.
@@ -160,6 +191,9 @@ fn arguments(value: &Value) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// Read one answer in the provider's format: its text (Gemini's thoughts
+/// left out), its tool calls, and what to replay in the history (whole, so
+/// reasoning fields some providers need on the next request are kept).
 fn turn(api: Api, answer: &Value) -> Result<Turn, String> {
     let mut text = Vec::new();
     let mut calls = Vec::new();
@@ -281,6 +315,8 @@ fn turn(api: Api, answer: &Value) -> Result<Turn, String> {
     })
 }
 
+/// Carry out a tool call on the session's draft (refusing `draft_save` and
+/// a non-object argument, removing a preview's path).
 fn execute(session: &mut Session, item: &Call) -> (String, bool) {
     if item.name == "draft_save" {
         return ("保存草稿由 Atlas Forge 或命令行调用方负责。".into(), true);
@@ -297,6 +333,9 @@ fn execute(session: &mut Session, item: &Call) -> (String, bool) {
     map_api::mcp::call(session, &item.name, &item.args)
 }
 
+/// Do `task` on the session's draft with the model: up to `max_turns`
+/// requests, every step reported through `on_step`. The outcome holds the
+/// model's last words, how many turns and tool calls it took.
 pub(crate) fn run(
     session: &mut Session,
     task: &str,
@@ -365,6 +404,7 @@ pub(crate) fn run(
     Ok(outcome)
 }
 
+/// Ask the help assistant one question (no tools); its answer in words.
 pub(crate) fn answer_help(
     prompt: String,
     config: &Config,

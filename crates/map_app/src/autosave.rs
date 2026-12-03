@@ -7,6 +7,7 @@ use map_io::checkpoints::Store;
 use map_io::cloud::{self, Provider};
 use map_io::recovery::{Recovery, RecoveryInfo};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -47,6 +48,10 @@ pub struct Autosave {
     pub revision: u64,
     /// Snapshots from crashed sessions, offered at startup.
     pub offers: Vec<RecoveryInfo>,
+    /// Set when the window closes: a snapshot still being written then
+    /// skips its crash-recovery copy, which a clean exit removes anyway
+    /// (with a large project, a whole extra file written for nothing).
+    closing: Arc<AtomicBool>,
 }
 
 impl Autosave {
@@ -84,6 +89,7 @@ impl Autosave {
             keep: 20,
             revision: 0,
             offers,
+            closing: Default::default(),
         }
     }
 
@@ -264,6 +270,7 @@ impl Autosave {
         let original = original.map(Path::to_path_buf);
         let doc = doc.clone();
         let rec = self.recovery.clone().filter(|_| recovery_due);
+        let closing = self.closing.clone();
         let store = self.store.clone();
         let keep = self.keep;
         self.job = Some((
@@ -289,7 +296,7 @@ impl Autosave {
                         }
                     }
                 };
-                let recovery = rec.map(|rec| {
+                let recovery = rec.filter(|_| !closing.load(Ordering::Acquire)).map(|rec| {
                     rec.write_encoded(
                         &bytes,
                         &doc.meta.name,
@@ -339,6 +346,7 @@ impl Autosave {
     /// Finish any atomic writes and clear the clean session once the window
     /// has closed. The session lock lasts until these writes have stopped.
     pub fn defer_finish(&mut self) {
+        self.closing.store(true, Ordering::Release);
         let job = self.job.take();
         let recovery = self.recovery.take();
         crate::shutdown::defer(move || {

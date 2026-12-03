@@ -45,10 +45,50 @@ static REV: AtomicU64 = AtomicU64::new(1);
 pub fn next_rev() -> u64 {
     REV.fetch_add(1, Ordering::Relaxed)
 }
-/// Face areas on the unit sphere by geometry revision (see [`next_rev`]).
-fn area_cache() -> &'static std::sync::Mutex<HashMap<u64, f64>> {
-    static C: std::sync::OnceLock<std::sync::Mutex<HashMap<u64, f64>>> = std::sync::OnceLock::new();
-    C.get_or_init(Default::default)
+/// A face's area on the unit sphere, kept with the face for the geometry
+/// revision it was worked out for (see [`next_rev`]). It is freed with the
+/// face, so nothing outlives the documents that use it, and reading it
+/// takes no lock. (It replaced one map for the whole process, keyed by
+/// revision: it held the areas of every document ever opened until it
+/// reached two million entries and was then emptied all at once.)
+#[derive(Default)]
+pub struct AreaMemo {
+    rev: AtomicU64,
+    bits: AtomicU64,
+}
+
+impl AreaMemo {
+    fn get(&self, rev: u64) -> Option<f64> {
+        (rev != 0 && self.rev.load(Ordering::Acquire) == rev).then(|| f64::from_bits(self.bits.load(Ordering::Relaxed)))
+    }
+
+    /// (A face keeps one revision for as long as others can read it, so
+    /// writers racing on it write the same pair.)
+    fn set(&self, rev: u64, area: f64) {
+        if rev != 0 {
+            self.bits.store(area.to_bits(), Ordering::Relaxed);
+            self.rev.store(rev, Ordering::Release);
+        }
+    }
+}
+
+impl Clone for AreaMemo {
+    fn clone(&self) -> Self {
+        AreaMemo { rev: AtomicU64::new(self.rev.load(Ordering::Acquire)), bits: AtomicU64::new(self.bits.load(Ordering::Relaxed)) }
+    }
+}
+
+/// A memo is not part of what a face is.
+impl PartialEq for AreaMemo {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for AreaMemo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AreaMemo")
+    }
 }
 
 pub fn ensure_rev_above(v: u64) {
@@ -95,6 +135,9 @@ pub struct Face {
     pub rev: u64,
     /// Unwrapped bbox of the outer ring.
     pub bbox: [f64; 4],
+    /// Its area, once asked for (not saved).
+    #[serde(skip)]
+    pub area: AreaMemo,
 }
 
 /// A vertex that can be edited.
@@ -124,7 +167,7 @@ impl Default for Topology {
         let mut faces = OrdMap::new();
         faces.insert(
             BACKGROUND,
-            Face { kind: FaceKind::Water, outer: vec![], holes: vec![], rev: next_rev(), bbox: [-180.0, -90.0, 180.0, 90.0] },
+            Face { kind: FaceKind::Water, outer: vec![], holes: vec![], rev: next_rev(), bbox: [-180.0, -90.0, 180.0, 90.0], area: Default::default() },
         );
         Self { nodes: OrdMap::new(), edges: OrdMap::new(), faces, next_id: 1, edge_index: GridIndex::default(), face_index: GridIndex::default() }
     }
@@ -402,18 +445,14 @@ impl Topology {
         let face = &self.faces[&f];
         // a revision is never reused for other geometry: its area (on the
         // unit sphere) is worked out once for every state that shares it
-        if let Some(a) = area_cache().lock().unwrap().get(&face.rev) {
+        if let Some(a) = face.area.get(face.rev) {
             return a * r * r;
         }
         let mut a = geom::spherical_area(&self.ring_planar(&face.outer), 1.0);
         for h in &face.holes {
             a -= geom::spherical_area(&self.ring_planar(h), 1.0).abs();
         }
-        let mut c = area_cache().lock().unwrap();
-        if c.len() > 2_000_000 {
-            c.clear();
-        }
-        c.insert(face.rev, a);
+        face.area.set(face.rev, a);
         a * r * r
     }
 
@@ -750,7 +789,7 @@ impl Topology {
         }
         cont.holes.push(vec![ArcRef { edge: eid, rev: true }]);
         self.faces.insert(container, cont);
-        self.faces.insert(fid, Face { kind, outer: vec![ArcRef { edge: eid, rev: false }], holes: adopted, rev: 0, bbox: pb });
+        self.faces.insert(fid, Face { kind, outer: vec![ArcRef { edge: eid, rev: false }], holes: adopted, rev: 0, bbox: pb, area: Default::default() });
         self.touch(fid);
         self.touch(container);
         Ok(fid)
@@ -861,8 +900,8 @@ impl Topology {
                 kept_holes.push(h);
             }
         }
-        self.faces.insert(f, Face { kind: face.kind, outer: keep, holes: kept_holes, rev: 0, bbox: [0.0; 4] });
-        self.faces.insert(g, Face { kind: face.kind, outer: give, holes: given_holes, rev: 0, bbox: [0.0; 4] });
+        self.faces.insert(f, Face { kind: face.kind, outer: keep, holes: kept_holes, rev: 0, bbox: [0.0; 4], area: Default::default() });
+        self.faces.insert(g, Face { kind: face.kind, outer: give, holes: given_holes, rev: 0, bbox: [0.0; 4], area: Default::default() });
         self.touch(f);
         self.touch(g);
         Ok((f, g))
@@ -1156,7 +1195,7 @@ impl Topology {
         self.remove_orphan_nodes();
         self.faces.remove(&b);
         self.face_index.remove(b.0);
-        self.faces.insert(a, Face { kind: fa.kind, outer, holes, rev: 0, bbox: [0.0; 4] });
+        self.faces.insert(a, Face { kind: fa.kind, outer, holes, rev: 0, bbox: [0.0; 4], area: Default::default() });
         self.touch(a);
         Ok(a)
     }

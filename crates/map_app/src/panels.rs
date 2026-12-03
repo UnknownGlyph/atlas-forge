@@ -9,6 +9,9 @@ use map_core::theme::{ClassMethod, ClassScale, ThemeMode, RAMPS};
 use map_core::EntityId;
 use map_io::scene::ExportOptions;
 
+/// Lists longer than this get a filter and lay out only the rows in sight.
+const LONG_LIST: usize = 300;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Countries,
@@ -432,25 +435,56 @@ impl App {
                 ui.separator();
             }
         }
-        let ids: Vec<EntityId> = self.doc.entities.iter()
+        let mut ids: Vec<EntityId> = self.doc.entities.iter()
             .filter(|(_, e)| e.layer == layer && e.kind == EntityKind::Country && e.parent.is_none())
             .map(|(id, _)| *id).collect();
-        egui::Grid::new("countries").striped(true).num_columns(3).show(ui, |ui| {
-            for id in ids {
-                let e = &self.doc.entities[&id];
-                swatch(ui, e.color);
-                if ui.selectable_label(self.selected == Some(id), &e.name).clicked() {
-                    self.selected = Some(id);
-                    self.selected_face = None;
-                }
-                match self.presence_note(id, areas.get(&id).copied()) {
-                    Some(note) if note != "无领土" => ui.weak(format!("（{note}）")),
-                    Some(note) => ui.weak(note),
-                    None => ui.label(areas.get(&id).map(|a| format!("{} km²", format_num(a.round()))).unwrap_or_default()),
-                };
-                ui.end_row();
+        let row = |app: &mut Self, ui: &mut egui::Ui, id: EntityId| {
+            let e = &app.doc.entities[&id];
+            swatch(ui, e.color);
+            if ui.selectable_label(app.selected == Some(id), &e.name).clicked() {
+                app.selected = Some(id);
+                app.selected_face = None;
             }
-        });
+            match app.presence_note(id, areas.get(&id).copied()) {
+                Some(note) if note != "无领土" => ui.weak(format!("（{note}）")),
+                Some(note) => ui.weak(note),
+                None => ui.label(areas.get(&id).map(|a| format!("{} km²", format_num(a.round()))).unwrap_or_default()),
+            };
+            ui.end_row();
+        };
+        if ids.len() <= LONG_LIST {
+            egui::Grid::new("countries").striped(true).num_columns(3).show(ui, |ui| {
+                for id in ids {
+                    row(self, ui, id);
+                }
+            });
+        } else {
+            // thousands of countries: a filter, and only the rows in sight are
+            // laid out (a full grid cost a frame of its own per thousand rows)
+            let search_id = ui.scope_id().with("country-filter");
+            let mut query = ui.data(|d| d.get_temp::<String>(search_id)).unwrap_or_default();
+            ui.horizontal(|ui| {
+                if ui.add(egui::TextEdit::singleline(&mut query).hint_text(crate::i18n::tr("按国家名称或代码筛选"))).changed() {
+                    ui.data_mut(|d| d.insert_temp(search_id, query.clone()));
+                }
+                ui.weak(crate::trf!("{} 个国家", ids.len()));
+            });
+            let query = query.trim().to_lowercase();
+            if !query.is_empty() {
+                ids.retain(|id| {
+                    let e = &self.doc.entities[id];
+                    e.name.to_lowercase().contains(&query) || e.code.to_lowercase().contains(&query)
+                });
+            }
+            let height = ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Body)) + ui.spacing().item_spacing.y;
+            egui::ScrollArea::vertical().id_salt("country-rows").max_height(480.0).auto_shrink([false, true]).show_rows(ui, height, ids.len(), |ui, range| {
+                egui::Grid::new("countries").striped(true).num_columns(3).min_row_height(height - ui.spacing().item_spacing.y).show(ui, |ui| {
+                    for &id in &ids[range] {
+                        row(self, ui, id);
+                    }
+                });
+            });
+        }
         let cities: Vec<_> = self.doc.entities.iter()
             .filter(|(_, e)| e.layer == layer && e.kind == EntityKind::City)
             .map(|(&id, _)| id).collect();

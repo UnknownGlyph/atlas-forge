@@ -1,4 +1,17 @@
 //! Coupled, editable environment layers sampled in geographic coordinates.
+//!
+//! An environment is worked out on a regular longitude/latitude [`Grid`]
+//! over a region of the map ([`generate`]): elevation and slope from the
+//! map's terrain and land (relief made up where no height is given, and,
+//! if asked, land or sea where the map says nothing), drainage and river flow over it, climate, soil wetness, biomes,
+//! vegetation and diversity; then user formulas ([`Suitability`]) over those
+//! fields, e.g. where fresh water or a resource is likely. Hand edits on
+//! cells ([`Edit`]) override the computed values. The [`Project`] keeps the
+//! settings, the current result, saved versions and the edits; settings may
+//! be bound to numeric fields of world-view records ([`Binding`]).
+//!
+//! (`face_grid`: which map face each grid centre lies in; `simulate`: the
+//! computation itself.)
 mod face_grid;
 mod simulate;
 pub use simulate::generate;
@@ -12,6 +25,7 @@ use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// A computed field of every grid cell (the index into a cell's values).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[repr(usize)]
 pub enum Field {
@@ -30,6 +44,7 @@ pub enum Field {
 }
 
 impl Field {
+    /// Every field, in the order of a cell's values.
     pub const ALL: [Self; 11] = [
         Self::Elevation,
         Self::Slope,
@@ -44,6 +59,7 @@ impl Field {
         Self::Diversity,
     ];
 
+    /// Its name with its unit, as shown.
     pub fn name(self) -> &'static str {
         match self {
             Self::Elevation => "海拔 m",
@@ -60,6 +76,7 @@ impl Field {
         }
     }
 
+    /// Its variable name in formulas.
     pub fn key(self) -> &'static str {
         match self {
             Self::Elevation => "elevation",
@@ -76,6 +93,7 @@ impl Field {
         }
     }
 
+    /// The values it may take (edits and results are clamped to them).
     fn bounds(self) -> (f32, f32) {
         match self {
             Self::Elevation => (-16_000.0, 30_000.0),
@@ -89,6 +107,7 @@ impl Field {
         }
     }
 
+    /// A value clamped to its bounds (a category rounded to a whole class).
     fn normalize(self, value: f32) -> f32 {
         let (low, high) = self.bounds();
         let value = value.clamp(low, high);
@@ -99,6 +118,7 @@ impl Field {
         }
     }
 
+    /// The class name of a categorical value (landform, biome).
     pub fn category(self, value: f32) -> Option<&'static str> {
         let labels = match self {
             Self::Landform => [
@@ -119,6 +139,7 @@ impl Field {
         labels.get(value.round().clamp(0.0, 7.0) as usize).copied()
     }
 
+    /// The colour of a value in its layer's legend.
     pub fn color(self, value: f32) -> [u8; 4] {
         if matches!(self, Self::Landform | Self::Biome) {
             let palette = if self == Self::Landform {
@@ -191,6 +212,7 @@ impl Field {
     }
 }
 
+/// Legend stops for wetness.
 const BLUE: [[u8; 3]; 5] = [
     [246, 238, 209],
     [193, 209, 181],
@@ -198,6 +220,7 @@ const BLUE: [[u8; 3]; 5] = [
     [55, 141, 175],
     [36, 78, 131],
 ];
+/// Legend stops for vegetation, diversity and suitability.
 const GREEN: [[u8; 3]; 5] = [
     [242, 231, 184],
     [194, 213, 139],
@@ -206,6 +229,7 @@ const GREEN: [[u8; 3]; 5] = [
     [20, 88, 83],
 ];
 
+/// A colour between five stops, `t` from 0 to 1.
 fn gradient(t: f32, stops: [[u8; 3]; 5]) -> [u8; 4] {
     let scale = t.clamp(0., 1.) * 4.;
     let idx = (scale as usize).min(3);
@@ -216,6 +240,7 @@ fn gradient(t: f32, stops: [[u8; 3]; 5]) -> [u8; 4] {
     [r, g, b, 255]
 }
 
+/// A layer to show or edit: a computed field, or a suitability formula by name.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub enum Layer {
     Standard(Field),
@@ -229,18 +254,21 @@ impl Default for Layer {
 }
 
 impl Layer {
+    /// Its name as shown.
     pub fn name(&self) -> &str {
         match self {
             Self::Standard(field) => field.name(),
             Self::Suitability(name) => name,
         }
     }
+    /// The colour of a value (suitability: 0–100 on the green ramp).
     pub fn color(&self, value: f32) -> [u8; 4] {
         match self {
             Self::Standard(field) => field.color(value),
             Self::Suitability(_) => gradient(value / 100., GREEN),
         }
     }
+    /// A value clamped to the layer's range.
     fn normalize(&self, value: f32) -> f32 {
         match self {
             Self::Standard(field) => field.normalize(value),
@@ -249,6 +277,7 @@ impl Layer {
     }
 }
 
+/// Cells over a region: `width` × `height`, row by row from the north-west.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grid {
     pub region: Region,
@@ -257,6 +286,8 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// A grid whose longer side has `resolution` cells (32–768), the other in
+    /// proportion (at least 4); the region must be valid and not empty.
     pub fn new(region: Region, resolution: u16) -> Result<Self, String> {
         let (height, width) = (region.north - region.south, lon_span(region));
         let largest = height.max(width);
@@ -280,6 +311,7 @@ impl Grid {
         })
     }
 
+    /// How many cells.
     pub fn len(self) -> usize {
         self.width as usize * self.height as usize
     }
@@ -288,10 +320,12 @@ impl Grid {
         self.len() == 0
     }
 
+    /// Whether it goes all the way round (west and east edges meet).
     pub fn whole_longitude(self) -> bool {
         lon_span(self.region) == 360.0
     }
 
+    /// The middle of cell `i`.
     pub fn center(self, i: usize) -> LonLat {
         let (w, h) = (usize::from(self.width), usize::from(self.height));
         LonLat::new(
@@ -301,6 +335,7 @@ impl Grid {
         )
     }
 
+    /// The cell holding `p`, if it lies in the region.
     pub fn index(self, p: LonLat) -> Option<usize> {
         if self.is_empty() || !p.lon.is_finite() || !p.lat.is_finite() {
             return None;
@@ -318,6 +353,7 @@ impl Grid {
         )
     }
 
+    /// The area of cell `i` on a sphere of `radius` (a band of latitude).
     pub fn cell_area(self, i: usize, radius: f64) -> f64 {
         let lat = self.center(i).lat;
         let h = (self.region.north - self.region.south) / f64::from(self.height) * 0.5;
@@ -326,6 +362,8 @@ impl Grid {
             * ((lat + h).to_radians().sin() - (lat - h).to_radians().sin())
     }
 
+    /// How the grid's image lies on the map (equirectangular), for showing it
+    /// as a picture over the land.
     pub fn georef(self) -> crate::underlay::Georef {
         let lon = lon_span(self.region);
         let lon0 = wrap_lon(self.region.west + lon * 0.5);
@@ -342,6 +380,7 @@ impl Grid {
     }
 }
 
+/// The longitudes a region spans (across the antimeridian too).
 fn lon_span(r: Region) -> f64 {
     let delta = r.east - r.west;
     if delta < 0.0 {
@@ -351,6 +390,7 @@ fn lon_span(r: Region) -> f64 {
     }
 }
 
+/// The region of a local view (all longitudes when it goes round).
 pub fn from_focus(f: &crate::focus::Focus) -> Region {
     let [west, south, east, north] = f.bounds;
     if east - west >= 360.0 {
@@ -369,6 +409,7 @@ pub fn from_focus(f: &crate::focus::Focus) -> Region {
     }
 }
 
+/// A numeric setting of the computation that can be bound to a record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Parameter {
     Relief,
@@ -379,6 +420,7 @@ pub enum Parameter {
 }
 
 impl Parameter {
+    /// Every parameter, in the order shown.
     pub const ALL: [Self; 5] = [
         Self::Relief,
         Self::SeaLevel,
@@ -386,6 +428,7 @@ impl Parameter {
         Self::SoilCapacity,
         Self::HabitatPressure,
     ];
+    /// Its name with its unit, as shown.
     pub fn name(self) -> &'static str {
         match self {
             Self::Relief => "起伏尺度 m",
@@ -395,6 +438,7 @@ impl Parameter {
             Self::HabitatPressure => "人类扰动度",
         }
     }
+    /// The values it may take.
     fn range(self) -> std::ops::RangeInclusive<f64> {
         match self {
             Self::Relief => 0.0..=18_000.0,
@@ -406,6 +450,8 @@ impl Parameter {
     }
 }
 
+/// A parameter taken from a numeric field of a world-view record in the
+/// map's year: `value × scale + offset`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Binding {
     pub parameter: Parameter,
@@ -415,12 +461,19 @@ pub struct Binding {
     pub offset: f64,
 }
 
+/// A named formula over the fields (by key), `land` (1 on land, 0 at
+/// sea), `latitude` and `noise`; its result is a 0–100 layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Suitability {
     pub name: String,
     pub expression: String,
 }
 
+/// What an environment is worked out from: the region and grid resolution,
+/// the random seed, whether to make up land or sea where the map says
+/// nothing, the parameters (relief scale, sea threshold for invented land,
+/// rain multiplier, soil water capacity, human pressure on habitats), the
+/// suitability formulas and the parameter bindings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
     pub region: Region,
@@ -469,6 +522,7 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// The setting a parameter stands for.
     fn get_mut(&mut self, parameter: Parameter) -> &mut f64 {
         match parameter {
             Parameter::Relief => &mut self.relief,
@@ -479,6 +533,8 @@ impl Settings {
         }
     }
 
+    /// The settings with every bound parameter taken from its record in the
+    /// map's year (an error when it has no number or is out of range).
     fn resolve(&self, doc: &Document) -> Result<Self, String> {
         let mut settings = self.clone();
         let mut evaluation = crate::worldview::Evaluation::for_environment(doc, doc.year);
@@ -506,6 +562,8 @@ impl Settings {
         Ok(settings)
     }
 
+    /// A valid grid, parameters in range, bindings distinct and finite, at
+    /// most 32 formulas with distinct names, each using known variables.
     pub fn validate(&self) -> Result<(), String> {
         Grid::new(self.region, self.resolution)?;
         let values = [
@@ -547,6 +605,7 @@ impl Settings {
     }
 }
 
+/// A formula parsed (at most 512 bytes), every variable known.
 fn compile(rule: &Suitability) -> Result<crate::expr::Ast, String> {
     if rule.expression.len() > 512 {
         return Err("环境公式最多可输入 512 字节。".into());
@@ -564,6 +623,9 @@ fn compile(rule: &Suitability) -> Result<crate::expr::Ast, String> {
     Ok(ast)
 }
 
+/// A value set by hand on the cell at `at` for one layer. Pinning without a
+/// value keeps the cell's value as it was then; when stored edits fall on
+/// the same cell of a new grid, a pinned one wins over an unpinned one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edit {
     pub at: LonLat,
@@ -572,8 +634,11 @@ pub struct Edit {
     pub pinned: bool,
 }
 
+/// One cell's values, by [`Field`].
 type Cell = [f32; Field::ALL.len()];
 
+/// A result: the grid and the year and settings it was made with, every
+/// cell's values, where each cell drains to, and each formula's layer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Generation {
     pub grid: Grid,
@@ -585,6 +650,7 @@ pub struct Generation {
 }
 
 impl Generation {
+    /// A layer's value in cell `i`.
     pub fn value(&self, layer: &Layer, i: usize) -> Option<f32> {
         match layer {
             Layer::Standard(field) => Some(self.cells.get(i)?[*field as usize]),
@@ -592,10 +658,12 @@ impl Generation {
         }
     }
 
+    /// A layer's value at a point of the region.
     pub fn at(&self, layer: &Layer, point: LonLat) -> Option<f32> {
         self.value(layer, self.grid.index(point)?)
     }
 
+    /// Every layer of the result: the fields, then the formulas.
     pub fn layers(&self) -> impl Iterator<Item = Layer> + '_ {
         Field::ALL
             .into_iter()
@@ -603,12 +671,15 @@ impl Generation {
             .chain(self.suitability.keys().cloned().map(Layer::Suitability))
     }
 
+    /// The layer as RGBA pixels, one per cell, row by row.
     pub fn image(&self, layer: &Layer) -> Vec<u8> {
         (0..self.grid.len())
             .flat_map(|i| self.value(layer, i).map_or([0; 4], |x| layer.color(x)))
             .collect()
     }
 
+    /// The result fits its settings: sizes, finite values, flow inside the grid,
+    /// one layer for each formula.
     fn validate(&self) -> Result<(), String> {
         self.settings.validate()?;
         if self.grid != Grid::new(self.settings.region, self.settings.resolution)?
@@ -637,12 +708,18 @@ impl Generation {
     }
 }
 
+/// A result kept under a name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Version {
     pub name: String,
     pub result: Arc<Generation>,
 }
 
+/// The environment of a map: settings, whether to recompute as the map
+/// changes, whether and how it is shown (opacity, layer), the current
+/// result, the hand edits by cell (keyed by the cell's centre in steps of
+/// 1e-5 degrees, and layer), saved versions, and the version shown instead
+/// of the current one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     pub settings: Settings,
@@ -673,12 +750,16 @@ impl Default for Project {
 }
 
 impl Project {
+    /// The result shown: the selected saved version, else the current one.
     pub fn shown(&self) -> Option<&Arc<Generation>> {
         self.selected
             .and_then(|i| self.saved.get(i).map(|saved| &saved.result))
             .or(self.current.as_ref())
     }
 
+    /// Store (`Some`), pin (`None` with `pin`: keep the present value) or
+    /// remove the hand edit of `layer` at the cell of the current result
+    /// under `at`; the result itself changes only when worked out again.
     pub fn edit_at(
         &mut self,
         at: LonLat,
@@ -714,6 +795,7 @@ impl Project {
         Ok(())
     }
 
+    /// Valid settings, opacity, selection and edits, and every result kept.
     pub fn validate(&self) -> Result<(), String> {
         self.settings.validate()?;
         if !(0.0..=1.0).contains(&self.opacity)

@@ -1,3 +1,12 @@
+//! The world-view editor (设定库): a window, or a page of the Studio, that
+//! lists the catalogue by category (records, entity types, relation types,
+//! relations, templates), records and relations optionally only those of
+//! the map's year, and edits the item selected: fields and rules of a type,
+//! values of a record by year (with pinning, and the value at the map's year
+//! and its source shown), relation ends and lifespans. Starters add
+//! ready-made types. Changes are made on a draft of the item and saved as
+//! one undo step on the document (`map_core::worldview`).
+
 use crate::{app::App, i18n::tr};
 use eframe::egui::{self, Color32};
 use map_core::{

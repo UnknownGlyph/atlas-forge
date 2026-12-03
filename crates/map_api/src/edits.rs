@@ -40,25 +40,19 @@ fn colour(s: &str) -> Result<[u8; 4], ApiError> {
 }
 
 fn points(v: &Value, k: &str) -> Result<Vec<LonLat>, ApiError> {
-    let arr = v.get(k).and_then(Value::as_array).ok_or_else(|| ApiError::BadRequest(format!("缺少点列 {k}：[[经度, 纬度], …]")))?;
-    arr.iter()
-        .map(|p| match p.as_array().map(|a| (a.first().and_then(Value::as_f64), a.get(1).and_then(Value::as_f64))) {
-            Some((Some(lon), Some(lat))) if lat.abs() <= 90.0 => Ok(LonLat::new(lon, lat)),
-            _ => Err(ApiError::BadRequest(format!("{k} 中的点应为 [经度, 纬度]"))),
-        })
-        .collect()
+    crate::guard::points(v, k)
 }
 
 /// The area of a transfer: a ring (`polygon`), a box (`bounds`), or the side
 /// of a meridian or parallel (`east_of`, `west_of`, `north_of`, `south_of`)
 /// over the giver's land.
-fn area(d: &Document, from: EntityId, args: &Value) -> Result<Vec<LonLat>, ApiError> {
+pub(crate) fn area(d: &Document, from: EntityId, args: &Value) -> Result<Vec<LonLat>, ApiError> {
     if args.get("polygon").is_some() {
         return points(args, "polygon");
     }
     if let Some(b) = args.get("bounds").and_then(Value::as_array) {
         let b: Vec<f64> = b.iter().filter_map(Value::as_f64).collect();
-        if b.len() != 4 || b[2] <= b[0] || b[3] <= b[1] {
+        if b.len() != 4 || b.iter().any(|x| !x.is_finite()) || b[2] <= b[0] || b[3] <= b[1] || b[1] < -90.0 || b[3] > 90.0 {
             return Err(ApiError::BadRequest("bounds 应为 [西, 南, 东, 北]".into()));
         }
         return Ok(vec![LonLat::new(b[0], b[1]), LonLat::new(b[2], b[1]), LonLat::new(b[2], b[3]), LonLat::new(b[0], b[3])]);
@@ -167,20 +161,21 @@ impl Session {
                 return Ok(json!({"discarded": had}));
             }
             "draft.save" => {
-                let path = std::path::PathBuf::from(s_arg(args, "path")?);
-                if path.extension().and_then(|e| e.to_str()) != Some("atlas") {
+                let asked = s_arg(args, "path")?;
+                if std::path::Path::new(asked).extension().and_then(|e| e.to_str()) != Some("atlas") {
                     return Err(ApiError::BadRequest("path 须以 .atlas 结尾".into()));
                 }
-                // never over the world it came from
-                let same = std::fs::canonicalize(&path).ok().zip(std::fs::canonicalize(&self.source).ok()).is_some_and(|(a, b)| a == b);
-                if same || path.as_os_str() == self.source.as_str() {
-                    return Err(ApiError::BadRequest("不能覆盖原来的世界；请另选文件名".into()));
-                }
+                // never over the world it came from, nowhere the host forbids
+                let path = self.output(asked)?;
                 let d = self.draft.as_ref().ok_or_else(|| ApiError::BadRequest("还没有草稿".into()))?;
                 map_io::project::save(&path, d).map_err(ApiError::Failed)?;
+                self.wrote(&path);
                 return Ok(json!({"saved": path.display().to_string(), "edits": self.log}));
             }
             _ => {}
+        }
+        if self.log.len() >= crate::guard::EDITS {
+            return Err(ApiError::BadRequest(format!("草稿已有 {} 次编辑，达到上限；请先保存或放弃草稿", self.log.len())));
         }
         // worked on a copy set to the request's year and layer, kept only when it holds
         let (year0, layer0) = (self.doc.year, self.doc.active_layer);
@@ -199,7 +194,7 @@ impl Session {
             }
             "edit.rename" => {
                 let e = entity_arg(&d, args, "entity")?;
-                let name = s_arg(args, "name")?.trim().to_string();
+                let name = crate::guard::name(args, "name")?;
                 let old = std::mem::replace(&mut d.entities.get_mut(&e).unwrap().name, name.clone());
                 (json!({"entity": e.0, "name": name}), format!("{old} 改名为 {name}"))
             }
@@ -210,7 +205,7 @@ impl Session {
                 (json!({"entity": e.0}), format!("{} 换了颜色", d.entities[&e].name))
             }
             "edit.create" => {
-                let name = s_arg(args, "name")?.trim().to_string();
+                let name = crate::guard::name(args, "name")?;
                 let kind = match args.get("kind").and_then(Value::as_str).unwrap_or("country") {
                     "country" => EntityKind::Country,
                     "region" => EntityKind::Region,
@@ -220,7 +215,7 @@ impl Session {
                 let e = if kind == EntityKind::City {
                     let (lon, lat) = (args.get("lon").and_then(Value::as_f64), args.get("lat").and_then(Value::as_f64));
                     let (Some(lon), Some(lat)) = (lon, lat) else { return Err(ApiError::BadRequest("城市需要 lon 与 lat".into())) };
-                    d.add_city(LonLat::new(lon, lat), &name)
+                    d.add_city(crate::guard::lonlat(lon, lat)?, &name)
                 } else {
                     d.add_entity(kind, &name)
                 };
@@ -260,14 +255,15 @@ impl Session {
                 (json!({"units": units.iter().map(|u| json!({"id": u.0, "name": d.entities[u].name})).collect::<Vec<_>>()}), format!("{when}，自动划分为 {}", names.join("、")))
             }
             "edit.add_event" => {
-                let name = s_arg(args, "name")?;
+                let name = &crate::guard::name(args, "name")?;
                 // (a tool call's `year` arrives as the request's context)
                 let year = year_arg(args, "year")?.or(ctx.year).ok_or_else(|| ApiError::BadRequest("缺少 year".into()))?;
                 let end = year_arg(args, "end")?;
                 let id = d.add_event(name, year, end);
                 if let Some(note) = args.get("note").and_then(Value::as_str) {
+                    let note = crate::guard::text(note, "note", crate::guard::NOTE)?;
                     if let Some(mut ev) = d.event(id).cloned() {
-                        ev.note = note.to_string();
+                        ev.note = note;
                         d.update_event(ev).map_err(ApiError::Failed)?;
                     }
                 }
@@ -278,10 +274,12 @@ impl Session {
                 if pts.len() < 2 {
                     return Err(ApiError::BadRequest("线路至少需要两个点".into()));
                 }
-                let name = args.get("name").and_then(Value::as_str).unwrap_or("").to_string();
-                let legend = args.get("legend").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = crate::guard::optional_text(args, "name", crate::guard::NAME)?;
+                let legend = crate::guard::optional_text(args, "legend", crate::guard::NAME)?;
+                // the look: the default campaign line, or a front, a broad arrow...
+                let style = crate::semantic::route_style(args, Default::default())?;
                 let id = LineId(d.topo.alloc());
-                d.rivers.insert(id, LineFeature { name: name.clone(), pts, route: Some(Default::default()), legend, show_name: !name.is_empty(), hidden: false });
+                d.rivers.insert(id, LineFeature { name: name.clone(), pts, route: Some(style), legend, show_name: !name.is_empty(), hidden: false });
                 (json!({"route": id.0}), format!("线路“{name}”"))
             }
             "edit.draw_land" => {
@@ -310,7 +308,7 @@ impl Session {
                 if pts.len() < 2 {
                     return Err(ApiError::BadRequest("河流至少需要两个点".into()));
                 }
-                let name = args.get("name").and_then(Value::as_str).unwrap_or("").to_string();
+                let name = crate::guard::optional_text(args, "name", crate::guard::NAME)?;
                 let id = LineId(d.topo.alloc());
                 d.rivers.insert(id, LineFeature { name: name.clone(), pts, route: None, legend: String::new(), show_name: !name.is_empty(), hidden: false });
                 (json!({"river": id.0}), format!("河流“{name}”"))
@@ -344,6 +342,9 @@ impl Session {
             }
             "edit.import_table" => {
                 let csv = s_arg(args, "csv")?;
+                if csv.len() > crate::guard::CSV {
+                    return Err(ApiError::BadRequest(format!("CSV 超过 {} MB", crate::guard::CSV >> 20)));
+                }
                 let create_missing = bool_arg(args, "create_missing")?.unwrap_or(false);
                 let report = map_io::table::import(&mut d, csv, create_missing).map_err(ApiError::BadRequest)?;
                 let note = format!("导入 CSV：{} 行，写入 {} 项", report.rows, report.values_set);
@@ -351,14 +352,17 @@ impl Session {
                     "entities_created": report.entities_created, "unmatched": report.unmatched}), note)
             }
             "edit.add_label" => {
-                let text = s_arg(args, "text")?;
+                let text = &crate::guard::text(s_arg(args, "text")?, "text", 2_000)?;
                 let (lon, lat) = (args.get("lon").and_then(Value::as_f64), args.get("lat").and_then(Value::as_f64));
                 let (Some(lon), Some(lat)) = (lon, lat) else { return Err(ApiError::BadRequest("需要 lon 与 lat".into())) };
                 let id = LineId(d.topo.alloc());
-                d.annotations.insert(id, map_core::doc::Annotation::new(text, LonLat::new(lon, lat)));
+                d.annotations.insert(id, map_core::doc::Annotation::new(text, crate::guard::lonlat(lon, lat)?));
                 (json!({"label": id.0}), format!("地图文字“{text}”"))
             }
-            _ => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+            _ => match crate::semantic::edit(&mut d, op, args, ctx)? {
+                Some(done) => done,
+                None => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+            },
         };
         d.topo.validate().map_err(|e| ApiError::Failed(format!("编辑后拓扑无效，未采用：{e}")))?;
         d.set_layer_and_year(layer0, year0).map_err(ApiError::Failed)?;

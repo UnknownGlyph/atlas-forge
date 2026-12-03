@@ -71,6 +71,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 pub(crate) fn write_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>) -> std::io::Result<()> {
+    write_atomic_then(path, write, || ())
+}
+
+/// [`write_atomic_with`], calling `before_replace` once the new file is
+/// safely on disk and just before it takes `path`'s place (to keep the old
+/// file as a backup only when the new one is complete).
+pub(crate) fn write_atomic_then(path: &Path, write: impl FnOnce(&mut File) -> std::io::Result<()>, before_replace: impl FnOnce()) -> std::io::Result<()> {
     use std::io::ErrorKind;
     use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -88,7 +95,10 @@ pub(crate) fn write_atomic_with(path: &Path, write: impl FnOnce(&mut File) -> st
     };
     let written = write(&mut file).and_then(|()| file.sync_all());
     drop(file);
-    let result = written.and_then(|()| fs::rename(&temporary, path));
+    let result = written.and_then(|()| {
+        before_replace();
+        fs::rename(&temporary, path)
+    });
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
     }

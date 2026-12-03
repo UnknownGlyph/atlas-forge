@@ -1,5 +1,18 @@
 //! Persistent project versions. Metadata and the native document share one
 //! atomic file so a partially committed record never appears in the list.
+//!
+//! A project's history lives beside it in `<file>.atlas.history/`; an
+//! unsaved draft's under the recovery folder (`draft-history/<key>/`),
+//! copied into the project's history on its first save. Each version is one file:
+//!
+//! ```text
+//! "ATLSHST1" | header length (u32 LE) | header (JSON Entry) | project bytes (.atlas)
+//! ```
+//!
+//! Ids are a time stamp, the process id and a counter (digits and dashes),
+//! so they sort by time. Automatic versions are trimmed to the newest
+//! `keep`; named (manual) ones stay until deleted. A lock file serialises
+//! writers sharing a history.
 use crate::{project, recovery};
 use map_core::Document;
 use serde::{Deserialize, Serialize};
@@ -9,17 +22,24 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The first bytes of a version file.
 const MAGIC: &[u8; 8] = b"ATLSHST1";
+/// The extension of version files.
 const EXT: &str = "atlaspoint";
+/// The largest header read (a damaged length cannot ask for more).
 const MAX_HEADER: usize = 128 << 10;
+/// Counter that keeps ids made in the same nanosecond apart.
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// A version named by the user, or one saved automatically (trimmed).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Manual,
     Automatic,
 }
 
+/// A version's header: id, title, when (seconds since 1970), kind, and the
+/// name of the board it was taken from.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     pub id: String,
@@ -29,12 +49,15 @@ pub struct Entry {
     pub board: String,
 }
 
+/// A history folder, and the draft's key when it belongs to an unsaved draft.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Store {
     root: PathBuf,
     draft: Option<String>,
 }
 
+/// Seconds now, and a new id: nanoseconds, process id and counter, zero
+/// padded so ids sort by time.
 fn stamp() -> (u64, String) {
     let elapsed = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -51,6 +74,7 @@ fn stamp() -> (u64, String) {
     )
 }
 
+/// An id or draft key: 1 to 76 digits and dashes (it becomes a file name).
 fn valid_key(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 76
@@ -61,18 +85,22 @@ fn valid_key(id: &str) -> bool {
 }
 
 impl Store {
+    /// A new draft history in the default recovery folder.
     pub fn draft() -> Self {
         Self::from_draft(&stamp().1).expect("generated draft key")
     }
 
+    /// A new draft history in `recovery_directory`.
     pub fn draft_in(recovery_directory: &Path) -> Self {
         Self::from_draft_in(recovery_directory, &stamp().1).expect("generated draft key")
     }
 
+    /// The draft history with this key in the default recovery folder.
     pub fn from_draft(key: &str) -> Option<Self> {
         Self::from_draft_in(&recovery::default_dir(), key)
     }
 
+    /// The draft history with this key (none for an invalid key).
     pub fn from_draft_in(recovery_directory: &Path, key: &str) -> Option<Self> {
         valid_key(key).then(|| Self {
             root: recovery_directory.join("draft-history").join(key),
@@ -80,6 +108,7 @@ impl Store {
         })
     }
 
+    /// The history of the project saved at `path`.
     pub fn for_project(path: &Path) -> Self {
         // Canonicalize aliases so the same saved project shares one history.
         let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -91,14 +120,17 @@ impl Store {
         }
     }
 
+    /// The history folder.
     pub fn directory(&self) -> &Path {
         &self.root
     }
 
+    /// The draft's key, for a draft's history.
     pub fn draft_key(&self) -> Option<&str> {
         self.draft.as_deref()
     }
 
+    /// The file of a version (refused for an invalid id).
     fn path(&self, id: &str) -> Result<PathBuf, String> {
         if !valid_key(id) {
             return Err("保存点标识无效".into());
@@ -106,6 +138,7 @@ impl Store {
         Ok(self.root.join(format!("{id}.{EXT}")))
     }
 
+    /// Take the history's lock (made with the folder), held while the file lives.
     fn lock(&self) -> io::Result<File> {
         fs::create_dir_all(&self.root)?;
         let lock = File::options()
@@ -118,6 +151,7 @@ impl Store {
         Ok(lock)
     }
 
+    /// Read a version file's header, leaving the file at its project bytes.
     fn read_header(file: &mut File) -> Result<Entry, String> {
         let mut prefix = [0u8; 12];
         file.read_exact(&mut prefix).map_err(|e| e.to_string())?;
@@ -133,6 +167,8 @@ impl Store {
         serde_json::from_slice(&buf).map_err(|e| e.to_string())
     }
 
+    /// Every version whose header reads, newest first (files whose name and
+    /// header disagree are left out; the content is read only when opened).
     pub fn list(&self) -> Result<Vec<Entry>, String> {
         let listing = match fs::read_dir(&self.root) {
             Ok(listing) => listing,
@@ -158,6 +194,8 @@ impl Store {
         Ok(entries)
     }
 
+    /// Save `doc` as a new version; after an automatic one, automatic ones
+    /// beyond `keep` are trimmed.
     pub fn capture(
         &self,
         doc: &Document,
@@ -178,6 +216,7 @@ impl Store {
         Ok(entry)
     }
 
+    /// Save already encoded project bytes as a new automatic version.
     pub fn capture_encoded(&self, board: &str, payload: &[u8], keep: usize) -> Result<(), String> {
         let (saved_at, id) = stamp();
         self.put(
@@ -193,6 +232,8 @@ impl Store {
         )
     }
 
+    /// Write a version file atomically under the lock; after an automatic
+    /// one, trim the automatic ones.
     fn put(&self, entry: &Entry, payload: &[u8], keep: usize) -> Result<(), String> {
         let header = serde_json::to_vec(entry).map_err(|e| e.to_string())?;
         if header.len() > MAX_HEADER {
@@ -211,6 +252,7 @@ impl Store {
         Ok(())
     }
 
+    /// Delete automatic versions beyond the newest `keep` (the lock held).
     fn trim_locked(&self, keep: usize) -> Result<(), String> {
         for item in self
             .list()?
@@ -223,6 +265,7 @@ impl Store {
         Ok(())
     }
 
+    /// Delete automatic versions beyond the newest `keep`.
     pub fn trim(&self, keep: usize) -> Result<(), String> {
         if !self.root.exists() {
             return Ok(());
@@ -231,6 +274,7 @@ impl Store {
         self.trim_locked(keep)
     }
 
+    /// Open a version as a document.
     pub fn load(&self, id: &str) -> Result<Document, String> {
         let path = self.path(id)?;
         let mut file = File::open(&path).map_err(|e| e.to_string())?;
@@ -243,6 +287,7 @@ impl Store {
         project::from_owned_bytes(bytes)
     }
 
+    /// Delete a version.
     pub fn delete(&self, id: &str) -> Result<(), String> {
         let path = self.path(id)?;
         let _lock = self.lock().map_err(|e| e.to_string())?;

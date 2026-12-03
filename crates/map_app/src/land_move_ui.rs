@@ -1,3 +1,12 @@
+//! Moving or scaling whole landmasses: pick land blocks on the map (faces
+//! joined through shared boundary points, with enclosed lakes and what lies
+//! on them), drag them, and apply. A move is a rotation of the globe taking
+//! the picked point to where it was dropped (Shift keeps the drag to one
+//! direction; shapes are kept on the sphere), or a shift in longitude alone;
+//! scaling is about a pivot. The outline is previewed while dragging;
+//! applying is one undo step (`map_core::topo::LandTransform`), refused if
+//! the undo history has moved on since the blocks were picked.
+
 use crate::{
     app::App,
     view::{ViewGeom, ViewKind},

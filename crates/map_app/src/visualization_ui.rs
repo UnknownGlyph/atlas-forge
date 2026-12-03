@@ -1,3 +1,12 @@
+//! The visualizations window (and Studio page): a catalogue of charts, an
+//! editor for the one chosen (plot, data source, transform, colours and
+//! icons, CSV import) and a preview (of the saved chart, or of the draft
+//! when asked). A chart is evaluated on a worker thread from a copy of the
+//! document, and again when its spec or the parts of the document charts
+//! read change (`same_data`). The one chosen as the map's overlay draws
+//! icons on the map (`draw_visualization_icons`) or shades the land.
+//! Plotting itself is in `plot`; the data in `map_core::visualization`.
+
 use crate::{app::App, i18n::tr, view::ViewGeom};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
 use map_core::{

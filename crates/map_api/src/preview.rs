@@ -32,7 +32,7 @@ fn projected_bounds(o: &ExportOptions, pts: &[LonLat]) -> Option<[f64; 4]> {
 
 pub fn render(s: &Session, args: &Value, ctx: &Context) -> ApiResult {
     let path = args.get("path").and_then(Value::as_str).ok_or_else(|| ApiError::BadRequest("缺少输出文件 path".into()))?;
-    let path = std::path::PathBuf::from(path);
+    let path = s.output(path)?;
     let format = match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
         Some("png") => Format::Png,
         Some("svg") => Format::Svg,
@@ -51,6 +51,13 @@ pub fn render(s: &Session, args: &Value, ctx: &Context) -> ApiResult {
     }
     if let Some(h) = size("height") {
         o.height = h;
+    }
+    // (a bounded picture, the shape kept)
+    let pixels = u64::from(o.width) * u64::from(o.height);
+    if pixels > crate::guard::PIXELS {
+        let k = (crate::guard::PIXELS as f64 / pixels as f64).sqrt();
+        o.width = ((f64::from(o.width) * k) as u32).max(64);
+        o.height = ((f64::from(o.height) * k) as u32).max(64);
     }
     if let Some(t) = args.get("title").and_then(Value::as_str) {
         o.title = t.replace("{year}", &ctx.year.map(|y| y.to_string()).unwrap_or_default());

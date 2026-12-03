@@ -822,6 +822,8 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
                 manual: bool,
             }
             let mut cands = Vec::<Candidate<'_>>::new();
+            // (all the lines at once: one pass over the land, on every core)
+            let mut paths: std::collections::HashMap<_, _> = doc.label_paths(&doc.countries()).into_iter().collect();
             for id in doc.countries() {
                 let e = &doc.entities[&id];
                 // no label in a year the country does not exist; a unit under
@@ -831,7 +833,7 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
                     continue;
                 }
                 let depth = doc.ancestors(id).count().saturating_sub(1);
-                let path = doc.label_path(id);
+                let path = paths.remove(&id).flatten();
                 let place = e.label.or_else(|| {
                     if !st.admin_typography || depth == 0 { return None; }
                     let (at, free) = doc.label_anchor(id)?;

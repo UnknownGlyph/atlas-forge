@@ -216,19 +216,32 @@ pub fn save_with_backups(path: &Path, doc: &Document, keep: usize) -> Result<(),
 
 /// Save with rotating backups, returning the committed bytes for callers
 /// that also send this exact snapshot to another destination.
+///
+/// The backups turn over only once the new file is complete on disk, so a
+/// failed write (a full disk) costs no backup. The file being replaced
+/// becomes `.bak1` through a second name (a hard link) rather than a copy:
+/// with a project of a gigabyte the copy read and wrote the whole file
+/// again on every save, including the one made on closing. Where links are
+/// not available (FAT drives, some network shares) it is copied as before.
 pub fn save_snapshot(path: &Path, doc: &Document, keep: usize) -> Result<Vec<u8>, String> {
+    use std::io::Write;
     let bytes = to_bytes(doc)?;
-    if keep > 0 && path.exists() {
-        let _ = std::fs::remove_file(backup_path(path, keep));
-        for k in (1..keep).rev() {
-            let from = backup_path(path, k);
-            if from.exists() {
-                let _ = std::fs::rename(&from, backup_path(path, k + 1));
+    crate::recovery::write_atomic_then(path, |file| file.write_all(&bytes), || {
+        if keep > 0 && path.exists() {
+            let _ = std::fs::remove_file(backup_path(path, keep));
+            for k in (1..keep).rev() {
+                let from = backup_path(path, k);
+                if from.exists() {
+                    let _ = std::fs::rename(&from, backup_path(path, k + 1));
+                }
+            }
+            let first = backup_path(path, 1);
+            if std::fs::hard_link(path, &first).is_err() {
+                let _ = std::fs::copy(path, &first);
             }
         }
-        let _ = std::fs::copy(path, backup_path(path, 1));
-    }
-    crate::recovery::write_atomic(path, &bytes).map_err(|e| format!("保存失败: {e}"))?;
+    })
+    .map_err(|e| format!("保存失败: {e}"))?;
     Ok(bytes)
 }
 
@@ -289,6 +302,14 @@ mod tests {
         assert_eq!(name(&path), "第 4 版");
         assert_eq!((name(&backup_path(&path, 1)), name(&backup_path(&path, 2)), name(&backup_path(&path, 3))), ("第 3 版".into(), "第 2 版".into(), "第 1 版".into()));
         assert!(!backup_path(&path, 4).exists());
+        // each backup is a file of its own once the save is done: a later
+        // change to one leaves the project as it was
+        std::fs::write(backup_path(&path, 1), b"x").unwrap();
+        assert_eq!(name(&path), "第 4 版");
+        // a new file that cannot be written (a full disk) turns no backup over
+        let failed = crate::recovery::write_atomic_then(&path, |_| Err(std::io::Error::other("磁盘已满")), || panic!("backups turned over"));
+        assert!(failed.is_err());
+        assert_eq!(name(&path), "第 4 版");
         let _ = std::fs::remove_dir_all(&dir);
     }
     use map_core::{EntityKind, FaceKind, FieldKind, LonLat, Value};

@@ -215,7 +215,11 @@ impl App {
             // (a name wider than its line can reach into the view from beyond
             // it: one that is showing is laid out until it has faded away)
             let near = || fades.visible(view, Name::Country(e)) || path.is_some_and(|path| line_near_view(vg, path));
-            if !editing && (ent.label_hidden || (place.is_none() && !near())) {
+            // (on a map of many countries most names are far too small for
+            // the scale viewed: the most the room across its line allows
+            // sets such a one aside before it is laid out and projected)
+            let too_small = || !fades.visible(view, Name::Country(e)) && path.and_then(|path| largest_fit_px(vg, path)).is_some_and(|most| most < MIN_FIT);
+            if !editing && (ent.label_hidden || (place.is_none() && (too_small() || !near()))) {
                 continue;
             }
             let tier = map_core::label_type::Tier::administrative(self.doc.ancestors(e).count().saturating_sub(1));
@@ -534,6 +538,30 @@ impl App {
 
 /// Whether a name's line (with room for its letters around it) comes into
 /// the view: a few points along it, their box grown by the line's height.
+/// The largest a name can be along `path` on the screen (px): the size the
+/// room across its line allows (what [`name_size`] gives a line of any
+/// length), at the largest scale the projection has at the line's middle,
+/// with a margin. `None` where that cannot be told (the far side of the
+/// globe).
+fn largest_fit_px(vg: &ViewGeom, path: &LabelPath) -> Option<f32> {
+    let most = name_size(f64::MAX, path.height, 1.0);
+    let scale = match vg.kind {
+        // (as `Line::room` measures it there)
+        ViewKind::Globe => vg.px_per_deg(),
+        ViewKind::Flat => {
+            // a step east and a step north (degrees of arc) on the screen;
+            // their combined length bounds the scale in any direction
+            let m = path.middle();
+            let step = 0.05;
+            let o = vg.to_screen(m)?;
+            let east = vg.to_screen(map_core::geom::LonLat::new(m.lon + step / m.lat.to_radians().cos().max(0.01), m.lat))?;
+            let north = vg.to_screen(map_core::geom::LonLat::new(m.lon, if m.lat > 89.0 { m.lat - step } else { m.lat + step }))?;
+            f64::from((east - o).length().hypot((north - o).length())) / step
+        }
+    };
+    Some((most * scale * 1.25) as f32)
+}
+
 fn line_near_view(vg: &ViewGeom, path: &LabelPath) -> bool {
     let pts: Vec<Pos2> = path.line(8).into_iter().filter_map(|ll| vg.to_screen(ll)).collect();
     if pts.is_empty() {

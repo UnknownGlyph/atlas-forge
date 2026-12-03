@@ -1,9 +1,17 @@
 //! A transparent 8-bit RGBA grid for authoring small map symbols.
+//!
+//! A symbol drawn pixel by pixel (at most 128 × 128): fully transparent
+//! pixels are always stored as `[0, 0, 0, 0]`, so equal pictures compare and
+//! hash equal (pasted copies share one picture). A stored picture is checked
+//! as it is read.
 use serde::{Deserialize, Deserializer, Serialize};
 
+/// The largest side, in pixels.
 pub const MAX_SIDE: u16 = 128;
+/// One pixel: red, green, blue, alpha.
 pub type Rgba = [u8; 4];
 
+/// A picture: its size and its pixels row by row from the top left.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct PixelArt {
     width: u16,
@@ -12,6 +20,7 @@ pub struct PixelArt {
 }
 
 impl PixelArt {
+    /// A transparent picture (sides 1–128).
     pub fn new(width: u16, height: u16) -> Result<Self, String> {
         let len = pixel_count(width, height)?;
         Ok(Self {
@@ -21,6 +30,8 @@ impl PixelArt {
         })
     }
 
+    /// A picture from its pixels (as many as the size asks), transparent
+    /// pixels made all zero.
     pub fn from_pixels(width: u16, height: u16, mut pixels: Vec<Rgba>) -> Result<Self, String> {
         if pixel_count(width, height)? != pixels.len() {
             return Err("像素图数据量与画布尺寸不一致。".into());
@@ -37,23 +48,28 @@ impl PixelArt {
         })
     }
 
+    /// Width and height.
     pub fn size(&self) -> [u16; 2] {
         [self.width, self.height]
     }
 
+    /// The pixels, row by row.
     pub fn pixels(&self) -> &[Rgba] {
         &self.pixels
     }
 
+    /// Whether any pixel is not transparent.
     pub fn has_ink(&self) -> bool {
         self.pixels.iter().any(|p| p[3] > 0)
     }
 
+    /// The index of a pixel inside the picture.
     fn index(&self, x: u16, y: u16) -> Option<usize> {
         (x < self.width && y < self.height)
             .then_some(usize::from(y) * usize::from(self.width) + usize::from(x))
     }
 
+    /// The pixel at `[x, y]`, if inside.
     pub fn pixel(&self, at: [u16; 2]) -> Option<Rgba> {
         self.index(at[0], at[1]).map(|i| self.pixels[i])
     }
@@ -139,6 +155,7 @@ impl PixelArt {
     }
 }
 
+/// How many pixels a size has (sides 1–128).
 fn pixel_count(width: u16, height: u16) -> Result<usize, String> {
     if (1..=MAX_SIDE).contains(&width) && (1..=MAX_SIDE).contains(&height) {
         Ok(usize::from(width) * usize::from(height))
@@ -147,6 +164,8 @@ fn pixel_count(width: u16, height: u16) -> Result<usize, String> {
     }
 }
 
+// (read through [`PixelArt::from_pixels`], so a damaged file cannot make
+// an inconsistent picture)
 impl<'de> Deserialize<'de> for PixelArt {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]

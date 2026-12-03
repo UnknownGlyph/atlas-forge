@@ -1,5 +1,17 @@
 //! A flat project graph. IDs are project-local and stable. The active map
 //! lives in Document; all other boards contain complete ordinary documents.
+//!
+//! A project holds several boards (maps), articles, media assets, named
+//! places and links between any of these and the objects on a map
+//! (countries, faces, borders, events, drawn features), plus the world-view
+//! catalogue ([`crate::worldview`]). Switching boards swaps the documents:
+//! the board being left is stored in the book, the one opened becomes the
+//! working [`Document`], which carries the book. The copy that is saved is
+//! switched to the root board, so a file always opens on it.
+//!
+//! Objects on a map are named by [`Node`]s with stable ids; when the face
+//! or border of a node is gone, the anchor point kept for it may find the
+//! one now in its place ([`WorldBook::resolve`]).
 use crate::doc::{Document, EntityId, LineId};
 use crate::features::FeatureRef;
 use crate::geom::LonLat;
@@ -10,9 +22,14 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
 
+/// Identifier of a board, article, asset, place or link (one counter).
 pub type BookId = u64;
+/// The top-level map: always present, never removed.
 pub const ROOT: BookId = 0;
 
+/// Anything a link can join: a board, article or asset of the book, a
+/// world-view record, or an object on a board (event, entity, face, edge,
+/// drawn feature by kind and id, named place).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Node {
     Map(BookId),
@@ -28,6 +45,7 @@ pub enum Node {
 }
 
 impl Node {
+    /// The board the node is on (none for articles, assets and records).
     pub fn board(self) -> Option<BookId> {
         match self {
             Self::Map(id)
@@ -40,6 +58,7 @@ impl Node {
             Self::Article(_) | Self::Asset(_) | Self::Record(_) => None,
         }
     }
+    /// The node as an `atlas-…:` link, used inside article Markdown.
     pub fn uri(self) -> String {
         match self {
             Self::Map(id) => format!("atlas-map:{id}"),
@@ -54,6 +73,7 @@ impl Node {
             Self::Place(map, id) => format!("atlas-place:{map}/{id}"),
         }
     }
+    /// The node an `atlas-…:` link names.
     pub fn parse(uri: &str) -> Option<Self> {
         let (kind, key) = uri.split_once(':')?;
         Some(match kind {
@@ -81,6 +101,7 @@ impl Node {
     }
 }
 
+/// The node of a drawn feature (its kind packed as a number).
 pub fn feature(board: BookId, feature: FeatureRef) -> Node {
     let (kind, id) = match feature {
         FeatureRef::River(id) => (0, id),
@@ -91,6 +112,7 @@ pub fn feature(board: BookId, feature: FeatureRef) -> Node {
     };
     Node::Feature(board, kind, id.0)
 }
+/// The feature a packed node names.
 fn unpack_feature(kind: u8, id: u64) -> Option<FeatureRef> {
     let id = LineId(id);
     Some(match kind {
@@ -103,6 +125,8 @@ fn unpack_feature(kind: u8, id: u64) -> Option<FeatureRef> {
     })
 }
 
+/// Catalogue data shared by book items: category, tags, description and
+/// the years it is shown (both ends included).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
     pub category: String,
@@ -113,9 +137,11 @@ pub struct Meta {
 }
 
 impl Meta {
+    /// Shown in `year` (always, without a year).
     pub fn visible(&self, year: Option<i32>) -> bool {
         year.is_none_or(|y| self.from.is_none_or(|v| y >= v) && self.until.is_none_or(|v| y <= v))
     }
+    /// Whether the category, tags or description contain `term` (lower case).
     pub fn matches(&self, term: &str) -> bool {
         [&self.category, &self.tags, &self.description]
             .into_iter()
@@ -123,6 +149,7 @@ impl Meta {
     }
 }
 
+/// A text page in Markdown, with attached assets.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Article {
     pub name: String,
@@ -130,22 +157,28 @@ pub struct Article {
     pub meta: Meta,
     pub attachments: BTreeSet<BookId>,
 }
+/// A media file kept in the project (image, model…).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
     pub name: String,
     pub bytes: Blob,
 }
+/// A named point on a board, a link end that is not a map object.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub board: BookId,
     pub name: String,
     pub point: LonLat,
 }
+/// A board: its document (none for the board being worked on, which is
+/// the working document itself) and catalogue data.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Board {
     pub doc: Option<Arc<Document>>,
     pub meta: Meta,
 }
+/// Which year a linked board opens in: as it was left, the year of the
+/// board the link starts from, or a fixed year.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimeLink {
     #[default]
@@ -153,6 +186,9 @@ pub enum TimeLink {
     Inherit,
     Fixed(i32),
 }
+/// A link between two nodes, with a label and the years it holds. A child
+/// link makes a board a sub-map of a board or of an object on it
+/// (hierarchy without cycles); other links are cross references.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Link {
     pub from: Node,
@@ -165,6 +201,7 @@ pub struct Link {
 }
 
 impl Link {
+    /// A link with no label, keeping the target's year, holding in every year.
     pub fn new(from: Node, to: Node, child: bool) -> Self {
         Self {
             from,
@@ -176,11 +213,14 @@ impl Link {
             until_year: None,
         }
     }
+    /// Holds in `year` (always, without a year).
     pub fn visible(&self, year: Option<i32>) -> bool {
         year.is_none_or(|y| {
             self.from_year.is_none_or(|v| y >= v) && self.until_year.is_none_or(|v| y <= v)
         })
     }
+    /// The year the target opens in, given the source's year (`None`: leave
+    /// the target's year as it is).
     pub fn year(&self, source: Option<i32>) -> Option<Option<i32>> {
         match self.time {
             TimeLink::Keep => None,
@@ -190,6 +230,9 @@ impl Link {
     }
 }
 
+/// The project: the board being worked on, every board, article, asset,
+/// place and link by id, catalogue data of events, the world-view catalogue,
+/// and anchor points that let links find faces and borders again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WorldBook {
     pub current: BookId,
@@ -223,12 +266,17 @@ impl Default for WorldBook {
     }
 }
 impl WorldBook {
+    /// The board being worked on (the root without a book).
     pub fn current(doc: &Document) -> BookId {
         doc.book.as_ref().map_or(ROOT, |b| b.current)
     }
+    /// The book to change (made when missing).
     pub fn edit(doc: &mut Document) -> &mut Self {
         Arc::make_mut(doc.book.get_or_insert_with(|| Arc::new(Self::default())))
     }
+    /// An estimate of the bytes of article text (bodies, names, descriptions)
+    /// and asset data that an undo step keeps alive by holding `before`
+    /// (removed or replaced since), for the history's memory limit.
     pub(crate) fn retained_bytes(before: &Document, after: &Document) -> usize {
         use imbl::ordmap::DiffItem;
         let Some(old) = &before.book else { return 0 };
@@ -266,6 +314,7 @@ impl WorldBook {
             .sum();
         articles + assets
     }
+    /// A new id.
     fn alloc(&mut self) -> BookId {
         let id = self.next;
         self.next = self
@@ -274,6 +323,7 @@ impl WorldBook {
             .expect("project id space exhausted");
         id
     }
+    /// The document of board `id`: `current` for the board being worked on.
     pub fn map<'a>(&'a self, current: &'a Document, id: BookId) -> Option<&'a Document> {
         if self.current == id {
             Some(current)
@@ -281,6 +331,7 @@ impl WorldBook {
             self.boards.get(&id)?.doc.as_deref()
         }
     }
+    /// As [`WorldBook::map`] from the working document (which may have no book).
     pub fn active_map<'a>(doc: &'a Document, id: BookId) -> Option<&'a Document> {
         if let Some(book) = &doc.book {
             book.map(doc, id)
@@ -288,6 +339,7 @@ impl WorldBook {
             (id == ROOT).then_some(doc)
         }
     }
+    /// Store a document as a new board (its own book dropped).
     pub fn add_map(&mut self, mut doc: Document) -> BookId {
         doc.book = None;
         let id = self.alloc();
@@ -300,6 +352,7 @@ impl WorldBook {
         );
         id
     }
+    /// A new empty article.
     pub fn add_article(&mut self, name: String) -> BookId {
         let id = self.alloc();
         self.articles.insert(
@@ -311,11 +364,13 @@ impl WorldBook {
         );
         id
     }
+    /// Store a media file.
     pub fn add_asset(&mut self, asset: Attachment) -> BookId {
         let id = self.alloc();
         self.assets.insert(id, asset);
         id
     }
+    /// A named place on the board being worked on.
     pub fn add_place(&mut self, name: String, point: LonLat) -> Node {
         let id = self.alloc();
         self.places.insert(
@@ -328,6 +383,9 @@ impl WorldBook {
         );
         Node::Place(self.current, id)
     }
+    /// Work on board `id`: the working document is stored in the book and the
+    /// board's document becomes the working one (it carries the book); with
+    /// `year`, that board is then set to it.
     pub fn switch(doc: &mut Document, id: BookId, year: Option<Option<i32>>) -> Result<(), String> {
         let active = Self::current(doc);
         if active != id {
@@ -353,6 +411,7 @@ impl WorldBook {
         }
         Ok(())
     }
+    /// The name to show for a node; `None` when it no longer exists.
     pub fn label(&self, doc: &Document, node: Node) -> Option<String> {
         Some(match node {
             Node::Map(id) => self.map(doc, id)?.meta.name.clone(),
@@ -390,12 +449,16 @@ impl WorldBook {
                 .clone(),
         })
     }
+    /// The links that start or end at `node`.
     pub fn connections(&self, node: Node) -> impl Iterator<Item = (BookId, &Link)> {
         self.links
             .iter()
             .filter(move |(_, l)| l.from == node || l.to == node)
             .map(|(id, l)| (*id, l))
     }
+    /// A point that identifies a face (inside it) or a border (the middle of
+    /// its middle segment),
+    /// kept so the link can find the object again after renumbering.
     pub fn anchor(doc: &Document, node: Node) -> Option<LonLat> {
         let map = Self::active_map(doc, node.board()?)?;
         match node {
@@ -440,6 +503,8 @@ impl WorldBook {
         }
     }
 
+    /// The node itself; for a face or border that is gone, the one now at its
+    /// anchor point if there is one (else the node as it was).
     pub fn resolve(&self, doc: &Document, node: Node) -> Node {
         let Some(point) = self.anchors.get(&node) else {
             return node;
@@ -463,6 +528,7 @@ impl WorldBook {
             _ => node,
         }
     }
+    /// The links at `node`, also through anchors (a face or border renumbered).
     pub fn connections_at<'a>(
         &'a self,
         doc: &'a Document,
@@ -478,17 +544,20 @@ impl WorldBook {
             })
             .map(|(id, link)| (*id, link))
     }
+    /// Keep the anchor point of a face or border that is being linked.
     pub fn register_anchor(doc: &mut Document, node: Node) {
         if let Some(anchor) = Self::anchor(doc, node) {
             Self::edit(doc).anchors.insert(node, anchor);
         }
     }
+    /// Add a link (checked).
     pub fn add_link(&mut self, link: Link) -> Result<BookId, String> {
         self.check_link(&link, None)?;
         let id = self.alloc();
         self.links.insert(id, link);
         Ok(id)
     }
+    /// Replace a link (checked as if it were new).
     pub fn update_link(&mut self, id: BookId, link: Link) -> Result<(), String> {
         if !self.links.contains_key(&id) {
             return Err("链接已解除".into());
@@ -497,6 +566,10 @@ impl WorldBook {
         self.links.insert(id, link);
         Ok(())
     }
+    /// Two different ends, years in order; a child link must go from a board
+    /// (or an object on it) to another board, never to the root, and must not
+    /// make a cycle among the boards there are (`except`: the link being
+    /// replaced). Whether its boards exist is not checked here.
     fn check_link(&self, link: &Link, except: Option<BookId>) -> Result<(), String> {
         if link.from == link.to {
             return Err("链接需要两个不同的对象".into());
@@ -514,6 +587,8 @@ impl WorldBook {
         }
         Ok(())
     }
+    /// `root` and the boards below it through child links (breadth first,
+    /// each once), leaving out link `except`.
     fn descendants_except(&self, root: BookId, except: Option<BookId>) -> Vec<BookId> {
         // Expand each board at most once. Shared children are exported once.
         let mut by_parent = std::collections::BTreeMap::<BookId, Vec<BookId>>::new();
@@ -545,6 +620,7 @@ impl WorldBook {
         }
         result
     }
+    /// Board `root` and every board below it through child links.
     pub fn descendants(&self, root: BookId) -> Vec<BookId> {
         self.descendants_except(root, None)
     }
@@ -616,6 +692,8 @@ impl WorldBook {
         Ok(())
     }
 
+    /// The root and the working board exist; every other board has its own
+    /// document without a book; ids are below the counter; the world view is valid.
     pub fn validate(&self) -> Result<(), String> {
         if !self.boards.contains_key(&ROOT) || !self.boards.contains_key(&self.current) {
             return Err("资料工程缺少活动画板或顶层地图".into());
@@ -650,6 +728,7 @@ impl WorldBook {
 }
 
 
+/// Remove a deleted asset from the star chart's bodies that use it as a 3D model.
 fn clear_model(doc: &mut Document, asset: BookId) {
     let Some(chart) = &mut doc.star_chart else { return };
     let chart = Arc::make_mut(chart);
@@ -668,6 +747,7 @@ fn clear_model(doc: &mut Document, asset: BookId) {
 }
 
 
+/// Remove the entries for which `matches` holds.
 fn remove_matching<K: Clone + Ord, V: Clone>(items: &mut OrdMap<K, V>, mut matches: impl FnMut(&K, &V) -> bool) {
     let removed: Vec<_> = items.iter().filter(|(key, value)| matches(key, value)).map(|(key, _)| key.clone()).collect();
     for key in removed {

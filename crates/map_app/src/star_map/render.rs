@@ -1,3 +1,10 @@
+//! Drawing the star chart with egui's painter: orbit cameras (yaw, pitch,
+//! distance) for the planetary system, for the galaxy and the stellar
+//! neighbourhood (one shared), and around a planet and its moons; projected
+//! bodies shaded as spheres with rings and imported 3D models, orbit curves,
+//! labels, and a starry backdrop. A planet with its moons (phases,
+//! eclipses) is in `lunar`.
+
 use super::{Body, Galaxy, Star, StarChart, StarMap, Target};
 use eframe::egui::{
     self,

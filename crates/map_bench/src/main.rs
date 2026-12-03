@@ -60,6 +60,12 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("authoring") {
         return authoring();
     }
+    if std::env::args().nth(1).as_deref() == Some("exit") {
+        let km = std::env::args().nth(2).and_then(|s| s.parse().ok()).unwrap_or(1.0);
+        let size = std::env::args().nth(3).and_then(|s| s.parse().ok()).unwrap_or(1);
+        let world = std::env::args().nth(2).filter(|a| a.ends_with(".atlas"));
+        return exit_cost(km, size, world.as_deref());
+    }
     if std::env::args().nth(1).as_deref() == Some("history") {
         let n = |i: usize, d: usize| std::env::args().nth(i).and_then(|s| s.parse().ok()).unwrap_or(d);
         let km = std::env::args().nth(5).and_then(|s| s.parse().ok());
@@ -336,4 +342,77 @@ fn authoring() {
     let restored = map_io::project::from_bytes(&bytes).expect("restore workspace");
     assert_eq!(WorldBook::current(&restored), WorldBook::current(&doc));
     println!("workspace {} KiB, serialize {:.1} ms, restore {:.1} ms", bytes.len() / 1024, write, ms(start));
+}
+
+/// What closing a large project costs: a detailed test world (borders refined
+/// to `km`, `size`² copies of the default continent's countries), saved and
+/// read back as the application would hold it, with derived caches and an
+/// undo history; then each part let go, and the whole written once more.
+///   map_bench exit <km> <size>
+fn exit_cost(km: f64, size: usize, world: Option<&str>) {
+    use map_core::testworld::{history_world, TestWorldSpec};
+    let t = Instant::now();
+    let doc = match world {
+        // (a given project instead of a refined test world)
+        Some(file) => map_io::project::load(std::path::Path::new(file)).unwrap(),
+        None => history_world(&TestWorldSpec { nx: 10 * size, ny: 6 * size, events: 0, refine_km: Some(km), ..Default::default() }).0,
+    };
+    println!("- 生成或读入 {:.0} ms", ms(t));
+    let scratch = tempfile::Builder::new().prefix("atlas-exit").tempdir_in(std::env::var_os("ATLAS_BENCH_DIR").unwrap_or_else(|| std::env::temp_dir().into())).unwrap();
+    let path = scratch.path().join("exit.atlas");
+    let t = Instant::now();
+    let bytes = map_io::project::to_bytes(&doc).unwrap();
+    let encode = ms(t);
+    let t = Instant::now();
+    map_io::recovery::write_atomic(&path, &bytes).unwrap();
+    let write = ms(t);
+    drop(bytes);
+    let save = encode + write;
+    println!("- 编码（序列化 + LZ4）{encode:.0} ms，写盘 {write:.0} ms");
+    // the backup a save keeps of the file it replaces: a whole copy, or a
+    // second name for the same data
+    let t = Instant::now();
+    std::fs::copy(&path, scratch.path().join("copy.bak")).unwrap();
+    let copy = ms(t);
+    let t = Instant::now();
+    std::fs::hard_link(&path, scratch.path().join("link.bak")).unwrap();
+    let link = ms(t);
+    println!("- 备份旧文件：复制 {copy:.0} ms，硬链接 {link:.2} ms");
+    let t = Instant::now();
+    map_io::project::save_with_backups(&path, &doc, 3).unwrap();
+    println!("- 带三份备份的保存 {:.0} ms", ms(t));
+    drop(doc);
+    let bytes = std::fs::metadata(&path).unwrap().len();
+    let t = Instant::now();
+    let mut doc = map_io::project::load(&path).unwrap();
+    let load = ms(t);
+    let verts: usize = doc.topo.edges.values().map(|e| e.pts.len()).sum::<usize>() + doc.topo.nodes.len();
+    println!("- 文件 {:.1} MB，面 {}，边 {}，顶点 {verts}；保存 {save:.0} ms，读取 {load:.0} ms", bytes as f64 / 1048576.0, doc.topo.faces.len(), doc.topo.edges.len());
+    let mut cache = SceneCache::default();
+    cache.update_geometry(&doc, 0.0);
+    let mut labels = map_core::labels::LabelCache::default();
+    labels.update(&doc);
+    // an undo history of twenty edits, each a moved vertex
+    let mut hist = History::default();
+    let edges: Vec<_> = doc.topo.edges.iter().filter(|(_, e)| e.pts.len() > 4).map(|(i, _)| *i).take(20).collect();
+    for eid in edges {
+        let p = doc.topo.edges[&eid].pts[2];
+        let _ = hist.apply(&mut doc, "move", |d| d.topo.move_vertex(map_core::VertexRef::Pt { edge: eid, idx: 2 }, LonLat::new(p.lon + 0.001, p.lat)));
+    }
+    let t = Instant::now();
+    map_io::project::save(&path, &doc).unwrap();
+    let resave = ms(t);
+    let t = Instant::now();
+    drop(cache);
+    let d_cache = ms(t);
+    let t = Instant::now();
+    drop(labels);
+    let d_labels = ms(t);
+    let t = Instant::now();
+    drop(hist);
+    let d_hist = ms(t);
+    let t = Instant::now();
+    drop(doc);
+    let d_doc = ms(t);
+    println!("- 关闭：释放三角化 {d_cache:.0} ms、标注 {d_labels:.0} ms、撤销历史 {d_hist:.0} ms、文档 {d_doc:.0} ms；同一工程再保存一次 {resave:.0} ms");
 }

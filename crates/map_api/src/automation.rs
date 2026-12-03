@@ -1,5 +1,16 @@
 //! Local script batches and a versioned declarative plug-in format. Both
 //! use the draft operations from Session. A batch has no file side effects.
+//!
+//! A batch runs its requests in order on the session's draft and is all or
+//! nothing: at the first failure the draft and its log go back to how they
+//! were, and the report says which request failed. Writing files
+//! (`preview.render`, `draft.save`) is refused inside a batch.
+//!
+//! A plug-in is a JSON file of named commands, each a fixed list of
+//! requests in which `{"$param": "name"}` stands for a typed parameter given
+//! when the command runs (or its default). Plug-ins are checked as they are
+//! loaded: valid identifiers, no file-writing operations, every parameter
+//! referenced defined.
 use crate::Session;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -8,8 +19,10 @@ use std::{
     path::Path,
 };
 
+/// The schema number of script and plug-in files.
 pub const AUTOMATION_VERSION: u32 = 1;
 
+/// Read a JSON file (a leading byte-order mark allowed).
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     let text =
         std::fs::read_to_string(path).map_err(|e| format!("无法读取 {}：{e}", path.display()))?;
@@ -17,6 +30,8 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Strin
         .map_err(|e| format!("{}：{e}", path.display()))
 }
 
+/// Answer one request: `automation.capabilities` gives the MCP tools (names
+/// and input schemas); anything else goes to the session.
 pub fn request(session: &mut Session, req: &Value) -> Value {
     if req["op"] == "automation.capabilities" {
         return json!({
@@ -27,10 +42,13 @@ pub fn request(session: &mut Session, req: &Value) -> Value {
     session.handle_mut(req)
 }
 
+/// The answer to a line that is not JSON.
 pub fn invalid_json(error: &str) -> Value {
     json!({"id":null,"ok":false,"error":{"kind":"bad_json","message":error}})
 }
 
+/// The outcome of a batch: whether every request succeeded, the session's
+/// version, and the answers up to the first failure.
 #[derive(Debug, Serialize)]
 pub struct BatchReport {
     pub ok: bool,
@@ -47,6 +65,9 @@ pub struct VisualStep {
     pub document: map_core::Document,
 }
 
+/// As [`run_batch`], also keeping the draft before the batch and after
+/// each request that succeeds (for pictures of each step; when one fails
+/// the batch is rolled back, and the steps before it are still returned).
 pub fn run_visual_steps(session: &mut Session, requests: &[Value]) -> (BatchReport, Vec<VisualStep>) {
     let mut steps = vec![VisualStep {
         number: 0,
@@ -64,6 +85,8 @@ pub fn run_visual_steps(session: &mut Session, requests: &[Value]) -> (BatchRepo
 }
 
 impl VisualStep {
+    /// A PNG of the step's map, in its home view's projection (Equal Earth
+    /// centred on 0° without one).
     pub fn preview(&self, width: u32, height: u32, font: Option<&[u8]>) -> Result<Vec<u8>, String> {
         use map_io::scene::{build_scene, ExportOptions};
         let options = ExportOptions {
@@ -79,10 +102,13 @@ impl VisualStep {
     }
 }
 
+/// Run requests in order on the draft, all or nothing.
 pub fn run_batch(session: &mut Session, requests: &[Value]) -> BatchReport {
     run_batch_observed(session, requests, |_, _, _| {})
 }
 
+/// [`run_batch`], calling `observe` with the number, request and draft after
+/// each success.
 fn run_batch_observed(
     session: &mut Session,
     requests: &[Value],
@@ -138,6 +164,7 @@ pub fn load_script(path: &Path) -> Result<Vec<Value>, String> {
     Ok(plan.requests)
 }
 
+/// A plug-in: schema number, identifier, name, version and commands.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
@@ -148,6 +175,8 @@ pub struct Plugin {
     pub commands: Vec<PluginCommand>,
 }
 
+/// A command: identifier, label, description, parameters by name, and the
+/// requests it runs (with parameter references).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PluginCommand {
@@ -160,6 +189,7 @@ pub struct PluginCommand {
     pub requests: Vec<Value>,
 }
 
+/// A command parameter: label, type and default.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
@@ -170,6 +200,7 @@ pub struct Parameter {
     pub default: Option<Value>,
 }
 
+/// A parameter's JSON type (`json`: any value).
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParameterKind {
@@ -180,6 +211,7 @@ pub enum ParameterKind {
     Json,
 }
 impl ParameterKind {
+    /// Whether a value has this type.
     fn valid(self, value: &Value) -> bool {
         match self {
             Self::String => value.is_string(),
@@ -189,6 +221,8 @@ impl ParameterKind {
             Self::Json => true,
         }
     }
+    /// A value typed in a form: a string as it is, anything else read as JSON
+    /// of the right type.
     pub fn parse(self, text: &str) -> Result<Value, String> {
         if matches!(self, Self::String) {
             return Ok(json!(text));
@@ -202,6 +236,7 @@ impl ParameterKind {
     }
 }
 
+/// Only this schema number is read.
 fn schema(version: u32) -> Result<(), String> {
     if version == AUTOMATION_VERSION {
         Ok(())
@@ -210,6 +245,7 @@ fn schema(version: u32) -> Result<(), String> {
     }
 }
 
+/// An identifier: ASCII letters, digits, `.`, `-` and `_`.
 fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
@@ -217,12 +253,16 @@ fn identifier(s: &str) -> bool {
 }
 
 impl Plugin {
+    /// Read and check a plug-in file.
     pub fn load(path: &Path) -> Result<Self, String> {
         let plugin: Self = read_json(path)?;
         plugin.validate()?;
         Ok(plugin)
     }
 
+    /// Identifiers valid (command ids distinct within the plugin), names given, every command with requests
+    /// of a fixed operation (none writing files), parameters well defined and
+    /// every reference to one defined.
     fn validate(&self) -> Result<(), String> {
         schema(self.schema)?;
         if !identifier(&self.id) || self.name.trim().is_empty() || self.version.trim().is_empty() {
@@ -272,6 +312,7 @@ impl Plugin {
         Ok(())
     }
 
+    /// The command with this identifier.
     pub fn command(&self, id: &str) -> Result<&PluginCommand, String> {
         self.commands
             .iter()
@@ -281,6 +322,8 @@ impl Plugin {
 }
 
 impl PluginCommand {
+    /// The command's requests with every parameter reference replaced by the
+    /// value given (or the default); unknown, missing or mistyped ones refused.
     pub fn expand(&self, input: &Map<String, Value>) -> Result<Vec<Value>, String> {
         if let Some(name) = input.keys().find(|k| !self.parameters.contains_key(*k)) {
             return Err(format!("未知插件参数 {name}。"));
@@ -310,6 +353,7 @@ impl PluginCommand {
     }
 }
 
+/// A copy of `value` with each `{"$param": name}` replaced by `parameter(name)`.
 fn visit_params(
     value: &Value,
     parameter: &impl Fn(&str) -> Result<Value, String>,

@@ -9,14 +9,20 @@
 //!    near the poles, so no land crosses the map's edge or wraps a pole.
 //! 2. Lakes are filled and the smallest islets dropped; cells touching only
 //!    at a corner are joined, so every outline is simple.
-//! 3. Countries grow from seeds spread over the land (more on larger
-//!    landmasses), each step costing more across steep ground, so borders
-//!    tend to follow ridges; islands with no seed go to the nearest one.
+//! 3. The drainage is worked out (a priority flood from the coast) and the
+//!    rivers to draw chosen, the main streams of the largest catchments.
+//!    Countries then grow from seeds spread over the land: as many as asked
+//!    for when the land can hold them, by area over the landmasses; cores
+//!    preferring low ground and large valleys; each country at a speed of
+//!    its own, so sizes vary as on real maps. A step costs more across
+//!    steep ground (borders along ridges) and into a drawn river (great
+//!    rivers part countries, unless one began on the river and holds both
+//!    banks). Islands with no seed go to the nearest one.
 //! 4. Each country's (or landmass's) cells are traced into polygons that
 //!    share their borders cell edge for cell edge, built into a shared-edge
 //!    topology, then every edge is smoothed and made fractal (nodes stay).
-//! 5. Rivers follow the flow over the elevation (depressions filled), the
-//!    largest catchments first; capitals sit inside each country.
+//! 5. The rivers are drawn through their cells, along the border where one
+//!    parts two countries; each capital stands at its country's core.
 //!
 //! The elevation is kept as the document's [`Terrain`] (hill shading).
 
@@ -299,34 +305,87 @@ impl Ord for Cost {
 }
 
 /// A label for every land cell: its country (0..countries), grown from
-/// seeds; `None` at sea.
-fn grow_countries(spec: &WorldSpec, e: &[f64], sea: f64, land: &[bool], masses: &[Vec<usize>], rng: &mut Rng) -> (Vec<Option<usize>>, usize) {
+/// seeds; `None` at sea. Also the seed of each country (its core, where
+/// its capital stands).
+///
+/// - The count asked for is met whenever the land can hold it: seeds go to
+///   the landmasses by highest averages (the next one where the land per
+///   seed stays largest), at most one per twenty cells of a landmass.
+/// - Seeds are spread out, but prefer low ground and the large valleys
+///   (where states began), so cores are not evenly spaced.
+/// - Each country grows at a speed of its own (log-normal), so a few are
+///   large and many smaller, as on real maps.
+/// - A step costs more on rough or steep ground (borders along ridges) and
+///   into a drawn river (`river`, 0–1 by its size): a country reaching a
+///   great river from one bank stops there more often than not, while one
+///   that began on the river holds its valley on both banks.
+#[allow(clippy::too_many_arguments)]
+fn grow_countries(spec: &WorldSpec, e: &[f64], sea: f64, land: &[bool], masses: &[Vec<usize>], dr: &Drainage, river: &[f64], rng: &mut Rng) -> (Vec<Option<usize>>, Vec<usize>) {
     let mut label: Vec<Option<usize>> = vec![None; W * H];
-    let total: f64 = masses.iter().map(|g| g.iter().map(|c| cell_area(*c)).sum::<f64>()).sum();
-    // seeds, spread out on each landmass in proportion to its size
-    let mut seeds: Vec<usize> = Vec::new();
     let mut order: Vec<&Vec<usize>> = masses.iter().collect();
     order.sort_by_key(|g| Reverse(g.len()));
-    for (k, g) in order.iter().enumerate() {
-        let share = g.iter().map(|c| cell_area(*c)).sum::<f64>() / total;
-        let mut n = (share * spec.countries as f64).round() as usize;
-        if k == 0 {
-            n = n.max(1);
+    let area: Vec<f64> = order.iter().map(|g| g.iter().map(|c| cell_area(*c)).sum()).collect();
+    let room: Vec<usize> = order.iter().map(|g| g.len() / 20).collect();
+    let mut quota = vec![0usize; order.len()];
+    for _ in 0..spec.countries {
+        let next = (0..order.len()).filter(|k| quota[*k] < room[*k]).max_by(|a, b| (area[*a] / (quota[*a] + 1) as f64).total_cmp(&(area[*b] / (quota[*b] + 1) as f64)));
+        match next {
+            Some(k) => quota[k] += 1,
+            None => break,
         }
-        let n = n.min(g.len() / 20).min(spec.countries.saturating_sub(seeds.len()));
-        let sample: Vec<usize> = (0..400.min(g.len())).map(|_| g[(rng.next_f64() * g.len() as f64) as usize % g.len()]).collect();
-        let mut mine: Vec<usize> = Vec::new();
-        for _ in 0..n {
-            let far = |c: usize| mine.iter().map(|s| dist(*s, c)).fold(f64::INFINITY, f64::min);
-            let pick = if mine.is_empty() { sample[0] } else { *sample.iter().max_by(|a, b| far(**a).total_cmp(&far(**b))).unwrap() };
-            mine.push(pick);
+    }
+    // how good a place is for a state to begin: low ground, much water
+    let top = e.iter().zip(land).filter(|(_, l)| **l).map(|(h, _)| *h).fold(sea, f64::max);
+    let wettest = dr.acc.iter().copied().fold(1.0, f64::max).ln_1p();
+    // (and land all round: a core on a narrow cape leaves a country squeezed)
+    let fit = |c: usize| {
+        let low = 1.0 - ((e[c] - sea) / (top - sea).max(1e-9)).clamp(0.0, 1.0);
+        let wet = dr.acc[c].ln_1p() / wettest;
+        let (i, j) = ((c % W) as i64, (c / W) as i64);
+        let wide = (-2..=2).flat_map(|dj| (-2..=2).map(move |di| (i + di, j + dj))).filter(|(x, y)| *x >= 0 && *y >= 0 && (*x as usize) < W && (*y as usize) < H && land[*y as usize * W + *x as usize]).count() as f64 / 25.0;
+        (0.7 + 0.4 * low + 0.5 * wet) * (0.5 + 0.5 * wide)
+    };
+    let mut seeds: Vec<usize> = Vec::new();
+    for (g, n) in order.iter().zip(&quota) {
+        if *n == 0 {
+            continue;
         }
-        seeds.extend(mine);
+        // candidates: distinct cells, at least four for each seed to place
+        let want = 400.max(4 * n).min(g.len());
+        let mut picked = HashSet::new();
+        let mut sample: Vec<usize> = Vec::with_capacity(want);
+        while sample.len() < want {
+            let c = g[(rng.next_f64() * g.len() as f64) as usize % g.len()];
+            if picked.insert(c) {
+                sample.push(c);
+            }
+        }
+        // each next seed where distance to the seeds placed, times fitness,
+        // is largest (the distances kept up to date as seeds are placed)
+        let fits: Vec<f64> = sample.iter().map(|c| fit(*c)).collect();
+        let mut far = vec![f64::INFINITY; sample.len()];
+        for k in 0..*n {
+            let score = |s: usize| if k == 0 { fits[s] } else { far[s] * fits[s] };
+            let Some(best) = (0..sample.len()).filter(|s| far[*s] > 0.0).max_by(|a, b| score(*a).total_cmp(&score(*b))) else { break };
+            let pick = sample[best];
+            for (s, c) in sample.iter().enumerate() {
+                far[s] = far[s].min(dist(pick, *c));
+            }
+            seeds.push(pick);
+        }
     }
     let n = seeds.len();
     if n == 0 {
-        return (label, 0);
+        return (label, seeds);
     }
+    // each country's speed: exp(0.3 z), z standard normal (Box–Muller)
+    let speed: Vec<f64> = (0..n)
+        .map(|_| {
+            let (u, v) = (1.0 - rng.next_f64(), rng.next_f64());
+            let z = (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos();
+            (0.3 * z).exp().clamp(0.6, 1.7)
+        })
+        .collect();
     // growth: steep ground costs more, so borders follow ridges
     let rough: Vec<f64> = (0..W * H).map(|c| if land[c] { 0.5 * (fbm(unit(cell_lon(c % W), cell_lat(c / W)).map(|x| x * 6.0), 3, spec.seed + 71) + 1.0) } else { 0.0 }).collect();
     let mut best = vec![f64::INFINITY; W * H];
@@ -346,7 +405,11 @@ fn grow_countries(spec: &WorldSpec, e: &[f64], sea: f64, land: &[bool], masses: 
                 continue;
             }
             let climb = ((e[nb] - e[at]).abs() / (1.0 - sea).max(0.05)) * 40.0;
-            let step = dist(at, nb) * (1.0 + rough[nb]) * (1.0 + climb);
+            let mut step = dist(at, nb) * (1.0 + rough[nb]) * (1.0 + climb);
+            if river[nb] > 0.0 {
+                step *= 1.0 + 6.0 * river[nb];
+            }
+            let step = step / speed[k];
             if c + step < best[nb] {
                 best[nb] = c + step;
                 heap.push((Reverse(Cost(c + step)), nb, k));
@@ -364,7 +427,7 @@ fn grow_countries(spec: &WorldSpec, e: &[f64], sea: f64, land: &[bool], masses: 
         }
     }
     no_corner_touches(&mut label);
-    (label, n)
+    (label, seeds)
 }
 
 /// No country's cells may meet only at a corner (its outline would touch
@@ -474,13 +537,19 @@ fn smooth(pts: &[LonLat], n: usize) -> Vec<LonLat> {
 
 // ------------------------------------------------------------- rivers
 
-/// Rivers down the elevation: the land's flow towards the sea (low ground
-/// first, depressions filled), the largest catchments' main streams.
-fn rivers(e: &[f64], land: &[bool], count: usize) -> Vec<Vec<LonLat>> {
-    if count == 0 {
-        return vec![];
-    }
-    // priority flood from the coast inland: each cell drains to the cell it was reached from
+/// How the land drains: each cell's next cell downstream (towards the sea,
+/// low ground first, depressions filled; `usize::MAX` at a mouth), the
+/// cells in the order the flood reached them (coast inland), and how much
+/// land drains through each.
+pub(crate) struct Drainage {
+    down: Vec<usize>,
+    order: Vec<usize>,
+    acc: Vec<f64>,
+}
+
+/// The drainage of `land` over the elevation `e` (a priority flood from the
+/// coast inland: each cell drains to the cell it was reached from).
+fn drainage(e: &[f64], land: &[bool]) -> Drainage {
     let mut down: Vec<usize> = vec![usize::MAX; W * H];
     let mut order: Vec<usize> = Vec::new();
     let mut seen = vec![false; W * H];
@@ -511,11 +580,21 @@ fn rivers(e: &[f64], land: &[bool], count: usize) -> Vec<Vec<LonLat>> {
             acc[down[*c]] += acc[*c];
         }
     }
+    Drainage { down, order, acc }
+}
+
+/// The rivers to draw: the main streams of the largest catchments, each as
+/// its cells from the source down to the sea.
+fn streams(dr: &Drainage, count: usize) -> Vec<Vec<usize>> {
+    if count == 0 {
+        return vec![];
+    }
+    let (down, acc) = (&dr.down, &dr.acc);
     // mouths: coast cells, the largest first
-    let mut mouths: Vec<usize> = order.iter().copied().filter(|c| down[*c] == usize::MAX).collect();
+    let mut mouths: Vec<usize> = dr.order.iter().copied().filter(|c| down[*c] == usize::MAX).collect();
     mouths.sort_by(|a, b| acc[*b].total_cmp(&acc[*a]));
     let mut ups: HashMap<usize, Vec<usize>> = HashMap::new();
-    for c in &order {
+    for c in &dr.order {
         if down[*c] != usize::MAX {
             ups.entry(down[*c]).or_default().push(*c);
         }
@@ -539,10 +618,48 @@ fn rivers(e: &[f64], land: &[bool], count: usize) -> Vec<Vec<LonLat>> {
             continue;
         }
         path.reverse();
-        let pts: Vec<LonLat> = path.iter().map(|c| LonLat::new(cell_lon(c % W), cell_lat(c / W))).collect();
-        out.push(smooth(&pts, 2));
+        out.push(path);
     }
     out
+}
+
+/// How much each cell of a drawn river holds a country back (0 off the
+/// rivers; more on the lower course of a large river than near a source).
+fn river_weight(dr: &Drainage, streams: &[Vec<usize>]) -> Vec<f64> {
+    let mut w = vec![0.0; W * H];
+    let wettest = dr.acc.iter().copied().fold(1.0, f64::max).ln_1p();
+    for c in streams.iter().flatten() {
+        w[*c] = (dr.acc[*c].ln_1p() / wettest).powi(2).max(0.05);
+    }
+    w
+}
+
+/// A stream drawn as a line: through the middles of its cells, except
+/// where it parts two countries, where it runs along their border (the
+/// edge between its cell and the other country's) rather than half a cell
+/// inside one of them.
+fn river_line(path: &[usize], label: &[Option<usize>]) -> Vec<LonLat> {
+    let on: HashSet<usize> = path.iter().copied().collect();
+    let pts: Vec<LonLat> = path
+        .iter()
+        .map(|&c| {
+            let (i, j) = (c % W, c / W);
+            let mut p = LonLat::new(cell_lon(i), cell_lat(j));
+            let across: Vec<(usize, usize)> = around(i, j).filter(|(x, y)| {
+                let n = y * W + x;
+                !on.contains(&n) && label[n].is_some() && label[n] != label[c]
+            }).collect();
+            // (the source and the mouth stay where they are)
+            let end = c == path[0] || c == path[path.len() - 1];
+            if let ([(x, y)], false) = (&across[..], end) {
+                let (x, y) = (*x, *y);
+                p.lon += (x as f64 - i as f64) * 0.5 / N as f64;
+                p.lat -= (y as f64 - j as f64) * 0.5 / N as f64;
+            }
+            p
+        })
+        .collect();
+    smooth(&pts, 2)
 }
 
 // ------------------------------------------------------------- the world
@@ -559,9 +676,18 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
     let mut rep = WorldReport { landmasses: masses.len(), ..Default::default() };
     let all: f64 = (0..W * H).map(cell_area).sum();
     rep.land = (0..W * H).filter(|c| land[*c]).map(cell_area).sum::<f64>() / all;
+    // the drainage and the rivers to draw, first: countries are held back
+    // by the great rivers
+    let dr = drainage(&e, &land);
+    let streams = streams(&dr, spec.rivers);
     // countries, or each landmass on its own
-    let (labels, n) = if spec.countries > 0 {
-        grow_countries(spec, &e, sea, &land, &masses, &mut rng)
+    let mut seeds = Vec::new();
+    // (with no landmass large enough for a country, the land stays unclaimed)
+    let grown = (spec.countries > 0).then(|| grow_countries(spec, &e, sea, &land, &masses, &dr, &river_weight(&dr, &streams), &mut rng)).filter(|(_, cores)| !cores.is_empty());
+    let has_countries = grown.is_some();
+    let (labels, n) = if let Some((labels, cores)) = grown {
+        seeds = cores;
+        (labels, seeds.len())
     } else {
         let mut l = vec![None; W * H];
         for (k, g) in masses.iter().enumerate() {
@@ -608,7 +734,7 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
         crate::testworld::refine_borders(&mut doc, 30.0, 0.25 + spec.roughness * 0.35, spec.seed + 5);
     }
     // countries with names and colours
-    if spec.countries > 0 {
+    if has_countries {
         let taken = HashSet::new();
         let names = names::unique(spec.style, NameKind::Country, n, spec.seed, &taken);
         let ents: Vec<EntityId> = (0..n).map(|k| doc.add_entity(EntityKind::Country, names.get(k).map_or("国家", |s| s.as_str()))).collect();
@@ -619,14 +745,14 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
         }
         doc.apply_auto_colours(&crate::colouring::palette());
         rep.countries = n;
-        // capitals inside each country
+        // capitals at each country's core (where it began to grow), else
+        // where its name goes
         if spec.capitals {
             let city_names = names::unique(spec.style, NameKind::City, n, spec.seed + 3, &names.iter().cloned().collect());
             for (k, ent) in ents.iter().enumerate() {
-                let Some((at, _)) = doc.label_anchor(*ent) else { continue };
-                if doc.owner.get(&doc.topo.face_at(at)) != Some(ent) {
-                    continue;
-                }
+                let core = seeds.get(k).map(|c| LonLat::new(cell_lon(c % W), cell_lat(c / W)));
+                let inside = |at: LonLat| doc.owner.get(&doc.topo.face_at(at)) == Some(ent);
+                let Some(at) = core.filter(|at| inside(*at)).or_else(|| doc.label_anchor(*ent).map(|(at, _)| at).filter(|at| inside(*at))) else { continue };
                 let c = doc.add_city(at, city_names.get(k).map_or("首都", |s| s.as_str()));
                 if let Some(x) = doc.entities.get_mut(ent) {
                     x.capital = Some(c);
@@ -636,7 +762,7 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
         }
     }
     // a history: borders move, countries break away and end
-    if let (Some((from, to, events)), true) = (spec.history, spec.countries > 0) {
+    if let (Some((from, to, events)), true) = (spec.history, has_countries) {
         let taken: HashSet<String> = doc.entities.values().map(|x| x.name.clone()).collect();
         let pool = names::unique(spec.style, NameKind::Country, events / 8 + 8, spec.seed + 13, &taken);
         let mut hr = crate::testworld::TestWorldReport::default();
@@ -654,9 +780,8 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
         doc.apply_auto_colours(&crate::colouring::palette());
     }
     // rivers with names
-    let rs = rivers(&e, &land, spec.rivers);
-    let river_names = names::unique(spec.style, NameKind::River, rs.len(), spec.seed + 7, &HashSet::new());
-    for (k, pts) in rs.into_iter().enumerate() {
+    let river_names = names::unique(spec.style, NameKind::River, streams.len(), spec.seed + 7, &HashSet::new());
+    for (k, pts) in streams.iter().map(|s| river_line(s, &labels)).enumerate() {
         let id = LineId(doc.topo.alloc());
         doc.rivers.insert(id, LineFeature { name: river_names.get(k).cloned().unwrap_or_default(), pts, route: None, legend: String::new(), show_name: true, hidden: false });
         rep.rivers += 1;

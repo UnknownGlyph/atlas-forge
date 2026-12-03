@@ -1,3 +1,10 @@
+//! What the process uses, sampled for the performance monitor: CPU time
+//! (as a share since the previous sample, one busy core being 100%),
+//! resident and private memory, bytes read and written per second, and on
+//! Windows the GPU's engine use and memory (from the system's performance
+//! counters). A figure the platform does not report is left empty (`None`)
+//! rather than guessed.
+
 use crate::Resources;
 use std::time::Instant;
 

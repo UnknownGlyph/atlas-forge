@@ -213,26 +213,263 @@ impl Shot {
     }
 }
 
-/// A coast round `centre` (degrees across, east and north), the same each time for a seed.
-fn coast(centre: (f64, f64), size: (f64, f64), seed: f64, k: f64) -> Vec<map_core::LonLat> {
-    (0..160).map(|i| {
-        let a = i as f64 / 160.0 * std::f64::consts::TAU;
-        let r = 1.0 + 0.16 * (2.0 * a + seed).sin() + 0.09 * (5.0 * a + seed * 1.7).cos() + 0.05 * (11.0 * a + seed * 0.3).sin() + 0.025 * (23.0 * a + seed).cos();
-        map_core::LonLat::new(centre.0 + a.cos() * size.0 * r * k, centre.1 + a.sin() * size.1 * r * k)
-    }).collect()
+const TOUR: [u32; 2] = [1920, 1080];
+const POINTS: f32 = 1.25;
+
+/// The shot being filmed: its video, the file it goes to, the lines of
+/// explanation with their times, and the frames written so far.
+type Take = (Shot, PathBuf, Vec<(f64, String)>, u32);
+
+/// The off-screen interface with a hand on it: a pointer that moves, clicks
+/// and drags as a person would, drawn into the pictures, and the frames sent
+/// to the shot being filmed (every other one of 60 a second), with the lines
+/// of explanation given during the shot and when.
+struct Rig {
+    ctx: egui::Context,
+    frame: eframe::Frame,
+    app: App,
+    screen: Screen,
+    rect: egui::Rect,
+    tick: u32,
+    shot: Option<Take>,
+    pointer: Option<egui::Pos2>,
+    down: bool,
+    ripples: Vec<(egui::Pos2, u32)>,
+    out: PathBuf,
 }
 
-/// A tour of the program for a short film: a world made from nothing, then a
-/// finished project zoomed, flown over, turned on the globe, through its
-/// years, as a thematic map and among the stars. One video per shot:
-///   ATLAS_FILM_OUT=<folder> ATLAS_TOUR_WORLD=<project.atlas> [ATLAS_FILM_FFMPEG=<ffmpeg>]
-///     cargo test --release -p map_app --bin atlas -- --ignored interface_tour --nocapture
+impl Rig {
+    fn step(&mut self, events: Vec<egui::Event>) {
+        let input = egui::RawInput { screen_rect: Some(self.rect), time: Some(f64::from(self.tick) / 60.0), max_texture_side: Some(8192), events, ..Default::default() };
+        self.tick += 1;
+        let app = &mut self.app;
+        let frame = &mut self.frame;
+        let output = self.ctx.run_ui(input, |ui| app.ui(ui, &mut *frame));
+        let film = self.shot.is_some() && self.tick.is_multiple_of(2);
+        if let Some(mut picture) = self.screen.frame(&self.ctx, output, film) {
+            self.paint_hand(&mut picture);
+            if let Some((shot, _, _, frames)) = self.shot.as_mut() {
+                shot.add(&picture);
+                *frames += 1;
+            }
+        }
+    }
+
+    /// The pointer and the rings of recent clicks, drawn into a picture.
+    fn paint_hand(&mut self, picture: &mut image::RgbaImage) {
+        let tick = self.tick;
+        self.ripples.retain(|(_, t)| tick - t < 26);
+        let blend = |img: &mut image::RgbaImage, x: i32, y: i32, c: [u8; 3], a: f32| {
+            if x < 0 || y < 0 || x >= img.width() as i32 || y >= img.height() as i32 || a <= 0.0 {
+                return;
+            }
+            let p = img.get_pixel_mut(x as u32, y as u32);
+            for (v, c) in p.0.iter_mut().zip(c) {
+                *v = (f32::from(*v) * (1.0 - a) + f32::from(c) * a) as u8;
+            }
+        };
+        for (at, t) in &self.ripples {
+            let age = (tick - t) as f32 / 26.0;
+            let (cx, cy, r) = (at.x * POINTS, at.y * POINTS, 8.0 + 30.0 * age);
+            for y in (cy - r - 3.0) as i32..=(cy + r + 3.0) as i32 {
+                for x in (cx - r - 3.0) as i32..=(cx + r + 3.0) as i32 {
+                    let d = ((x as f32 - cx).powi(2) + (y as f32 - cy).powi(2)).sqrt();
+                    let a = (1.0 - (d - r).abs() / 2.5).clamp(0.0, 1.0) * (1.0 - age) * 0.9;
+                    blend(picture, x, y, [240, 140, 40], a);
+                }
+            }
+        }
+        let Some(at) = self.pointer else { return };
+        // an arrow, white with a dark rim, a little smaller while pressed
+        let arrow = [(0.0f32, 0.0f32), (0.0, 21.0), (5.0, 16.5), (8.6, 24.5), (12.0, 23.0), (8.4, 15.2), (15.0, 15.0)];
+        let k = if self.down { 1.15 } else { 1.3 };
+        let (ox, oy) = (at.x * POINTS, at.y * POINTS);
+        let inside = |px: f32, py: f32, grow: f32| {
+            let pts: Vec<(f32, f32)> = arrow.iter().map(|(x, y)| (ox + ((x - 5.0) * grow + 5.0) * k, oy + ((y - 12.0) * grow + 12.0) * k)).collect();
+            let mut c = false;
+            let mut j = pts.len() - 1;
+            for i in 0..pts.len() {
+                let (a, b) = (pts[i], pts[j]);
+                if (a.1 > py) != (b.1 > py) && px < (b.0 - a.0) * (py - a.1) / (b.1 - a.1) + a.0 {
+                    c = !c;
+                }
+                j = i;
+            }
+            c
+        };
+        for y in (oy - 8.0) as i32..(oy + 42.0) as i32 {
+            for x in (ox - 8.0) as i32..(ox + 32.0) as i32 {
+                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                if inside(px, py, 1.0) {
+                    blend(picture, x, y, [255, 255, 255], 1.0);
+                } else if inside(px, py, 1.2) {
+                    blend(picture, x, y, [20, 20, 24], 0.92);
+                }
+            }
+        }
+    }
+
+    fn idle(&mut self, secs: f64) {
+        for _ in 0..(secs * 60.0).round() as u32 {
+            self.step(vec![]);
+        }
+    }
+
+    fn begin(&mut self, name: &str) {
+        let file = self.out.join(format!("{name}.mp4"));
+        self.shot = Some((Shot::new(&file, TOUR), self.out.join(format!("{name}.json")), Vec::new(), 0));
+    }
+
+    fn end(&mut self) {
+        let (shot, notes_file, notes, _) = self.shot.take().expect("a shot");
+        shot.finish();
+        let notes: Vec<serde_json::Value> = notes.into_iter().map(|(t, s)| serde_json::json!({ "t": t, "text": s })).collect();
+        std::fs::write(notes_file, serde_json::to_string_pretty(&notes).unwrap()).expect("the notes");
+    }
+
+    /// A line of explanation from this moment of the shot on.
+    fn note(&mut self, text: &str) {
+        if let Some((_, _, notes, frames)) = self.shot.as_mut() {
+            notes.push((f64::from(*frames) / 30.0, text.to_string()));
+        }
+    }
+
+    /// Where a place is in the flat view (points).
+    fn at(&self, ll: map_core::LonLat) -> egui::Pos2 {
+        let d = self.app.cam2d.lonlat_to_screen(ll);
+        self.app.last_flat_rect.center() + egui::vec2(d[0] as f32, d[1] as f32)
+    }
+
+    fn seen(&self, ll: map_core::LonLat) -> bool {
+        self.app.last_flat_rect.shrink(40.0).contains(self.at(ll))
+    }
+
+    fn move_to(&mut self, to: egui::Pos2, secs: f64) {
+        let from = self.pointer.unwrap_or(to + egui::vec2(160.0, 120.0));
+        let n = ((secs * 60.0) as u32).max(1);
+        for i in 1..=n {
+            let t = i as f32 / n as f32;
+            let p = from + (to - from) * (t * t * (3.0 - 2.0 * t));
+            self.pointer = Some(p);
+            self.step(vec![egui::Event::PointerMoved(p)]);
+        }
+    }
+
+    fn button(&mut self, pressed: bool) {
+        let pos = self.pointer.expect("a pointer");
+        self.down = pressed;
+        if pressed {
+            self.ripples.push((pos, self.tick));
+        }
+        self.step(vec![egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE }]);
+    }
+
+    fn click(&mut self, at: egui::Pos2, travel: f64) {
+        self.move_to(at, travel);
+        self.idle(0.1);
+        self.button(true);
+        self.step(vec![]);
+        self.button(false);
+        self.idle(0.3);
+    }
+
+    fn double_click(&mut self, at: egui::Pos2, travel: f64) {
+        self.move_to(at, travel);
+        self.idle(0.1);
+        for _ in 0..2 {
+            self.button(true);
+            self.step(vec![]);
+            self.button(false);
+            self.step(vec![]);
+        }
+        self.idle(0.4);
+    }
+
+    /// Press, move along `path` over `secs`, release.
+    fn drag(&mut self, path: &[egui::Pos2], secs: f64) {
+        self.move_to(path[0], 0.5);
+        self.button(true);
+        let n = ((secs * 60.0) as usize).max(path.len());
+        for i in 1..=n {
+            let f = i as f32 / n as f32 * (path.len() - 1) as f32;
+            let j = (f as usize).min(path.len() - 2);
+            let p = path[j] + (path[j + 1] - path[j]) * (f - j as f32);
+            self.pointer = Some(p);
+            self.step(vec![egui::Event::PointerMoved(p)]);
+        }
+        self.button(false);
+        self.idle(0.3);
+    }
+
+    fn tool(&mut self, tool: crate::view::Tool) {
+        self.app.tool = tool;
+        self.step(vec![]);
+    }
+
+    /// The flat view fitted to a box of longitude and latitude, at once or in a flight.
+    fn view(&mut self, west: f64, south: f64, east: f64, north: f64, fly: bool) {
+        let r = self.app.last_flat_rect;
+        let cam = self.app.cam2d;
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for (lon, lat) in [(west, south), (east, north), (west, north), (east, south), ((west + east) * 0.5, south), ((west + east) * 0.5, north)] {
+            let q = cam.proj.forward_deg(map_core::geom::wrap_lon(lon - cam.lon0), lat);
+            b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+        }
+        let (w, h) = (f64::from(r.width()), f64::from(r.height()));
+        let centre = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+        let zoom = (w / (b[2] - b[0])).min(h / (b[3] - b[1])) * 0.95;
+        if fly {
+            self.app.motion.fly_flat(&cam, centre, zoom, w, self.app.time);
+        } else {
+            self.app.motion.stop();
+            self.app.cam2d.center = centre;
+            self.app.cam2d.zoom = zoom;
+        }
+        self.app.nav_touched = true;
+    }
+
+    fn load(&mut self, doc: map_core::Document) {
+        self.app.doc = doc;
+        self.app.selected = None;
+        self.app.tool = crate::view::Tool::Select;
+        self.idle(0.5);
+    }
+}
+
+/// The largest face of a unit.
+fn largest_face(doc: &map_core::Document, unit: map_core::EntityId) -> Option<map_core::FaceId> {
+    doc.faces_of_tree(unit).into_iter().max_by(|&a, &b| doc.topo.face_area(a, doc.radius()).total_cmp(&doc.topo.face_area(b, doc.radius())))
+}
+
+fn inside_of(doc: &map_core::Document, face: map_core::FaceId) -> Option<map_core::LonLat> {
+    let (outer, holes) = doc.topo.face_planar(face);
+    map_core::geom::interior_point(&outer, &holes).map(|([x, y], _)| map_core::LonLat::new(x, y))
+}
+
+fn land_of(doc: &map_core::Document, unit: map_core::EntityId) -> f64 {
+    doc.faces_of_tree(unit).iter().map(|f| doc.topo.face_area(*f, doc.radius())).sum()
+}
+
+fn water(doc: &map_core::Document, at: map_core::LonLat) -> bool {
+    let f = doc.topo.face_at(at);
+    f == map_core::topo::BACKGROUND || !doc.owner.contains_key(&f)
+}
+
+/// A tour of the program for a short film of about three minutes, one video
+/// and one file of explanations with their times per shot: a world made by
+/// the wizard and worked on by hand, a large project, the real Earth from
+/// public data, a campaign and a battle of 1812, the stars.
+///   ATLAS_FILM_OUT=<folder> ATLAS_TOUR_WORLD=<a large project> [ATLAS_TOUR_EARTH=<project>] [ATLAS_TOUR_CAMPAIGN=<project>]
+///     [ATLAS_FILM_FFMPEG=<ffmpeg>] cargo test --release -p map_app --bin atlas -- --ignored interface_tour --nocapture
+/// The large project is expected to have countries coded EL, IT and AK and a
+/// `population` field (the Ithaer test project); the Earth, a `人口估计`
+/// field; the campaign, its routes and marks (both made from public data by
+/// a local example that is not in the repository).
 #[test]
 #[ignore = "manual: needs a graphics device and ffmpeg, writes videos of the interface"]
 fn interface_tour() {
-    use map_core::{overlay::{self, DrawIntent}, partition::PartitionSpec, EntityKind, LonLat};
-    const TOUR: [u32; 2] = [1920, 1080];
-    const POINTS: f32 = 1.25;
+    use crate::view::Tool;
+    use map_core::LonLat;
     let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
     std::fs::create_dir_all(&out).expect("the folder");
     let world = PathBuf::from(std::env::var_os("ATLAS_TOUR_WORLD").expect("set ATLAS_TOUR_WORLD to a project"));
@@ -244,232 +481,482 @@ fn interface_tour() {
     unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
     let ctx = egui::Context::default();
     let cc = eframe::CreationContext::_new_kittest(ctx.clone());
-    let mut frame = eframe::Frame::_new_kittest();
     let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
     app.layout = Layout::Flat;
-    let mut screen = Screen::new(TOUR);
     let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
-    let mut tick = 0u32;
-    let mut shot: Option<Shot> = None;
-    // a frame at 60 a second; every other one is filmed
-    let mut step = |app: &mut App, events: Vec<egui::Event>, shot: &mut Option<Shot>| {
-        let input = egui::RawInput { screen_rect: Some(rect), time: Some(f64::from(tick) / 60.0), max_texture_side: Some(8192), events, ..Default::default() };
-        tick += 1;
-        let output = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
-        let film = shot.is_some() && tick % 2 == 0;
-        if let (Some(s), Some(picture)) = (shot.as_mut(), screen.frame(&ctx, output, film)) {
-            s.add(&picture);
-        }
-    };
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(1.0);
     let wheel = |lines: f32| egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: egui::vec2(0.0, lines), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Wheel, modifiers: egui::Modifiers::NONE };
-    let begin = |name: &str| Some(Shot::new(&out.join(format!("{name}.mp4")), TOUR));
-    let secs = |s: f64| (s * 60.0).round() as u32;
-    for _ in 0..60 {
-        step(&mut app, vec![], &mut shot);
+    let ramp = vec![[255, 250, 214, 255], [214, 236, 182, 255], [140, 207, 186, 255], [72, 170, 194, 255], [37, 118, 180, 255], [34, 68, 140, 255]];
+
+    // ── 1 · a world: made by the wizard, then worked on by hand ──
+    let blank = map_core::Document::new("新世界", 6371.0);
+    rig.load(blank.clone());
+    rig.view(-180.0, -70.0, 180.0, 75.0, false);
+    rig.idle(0.5);
+    let spec = map_core::worldgen::WorldSpec { seed: 2026, land: 0.3, continents: 3, roughness: 0.55, countries: 30, rivers: 16, ..Default::default() };
+    let (made, report) = map_core::worldgen::generate(&spec).expect("a world");
+    println!("wizard: {} countries, {} rivers, {} cities", report.countries, report.rivers, report.cities);
+    let tops: Vec<_> = made.countries().into_iter().filter(|c| made.entities[c].parent.is_none()).collect();
+    let main = *tops.iter().max_by(|a, b| land_of(&made, **a).total_cmp(&land_of(&made, **b))).expect("countries");
+    let main_face = largest_face(&made, main).expect("land");
+    let main_at = inside_of(&made, main_face).expect("a point inside");
+    let bbox = made.topo.faces[&main_face].bbox;
+    let (cx, cy) = ((bbox[0] + bbox[2]) * 0.5, (bbox[1] + bbox[3]) * 0.5);
+    let half = ((bbox[2] - bbox[0]).max((bbox[3] - bbox[1]) * 1.7) * 0.95).clamp(10.0, 40.0);
+    let focus = (cx - half, cy - half * 0.58, cx + half, cy + half * 0.58);
+    rig.begin("01-wizard");
+    rig.idle(0.8);
+    rig.note("新建世界向导：设定种子、陆地比例、大陆与国家数量");
+    rig.idle(1.4);
+    rig.app.doc = made.clone();
+    rig.idle(2.4);
+    rig.note(&format!("一次生成 {} 个国家、{} 条河流与各国首都；同一种子总得到同一个世界", report.countries, report.rivers));
+    rig.idle(1.0);
+    rig.view(focus.0, focus.1, focus.2, focus.3, true);
+    rig.idle(3.6);
+    rig.end();
+
+    // a new island beside it, painted with the land brush
+    let mut sea = LonLat::new(focus.2 - half * 0.25, focus.3 - half * 0.2);
+    'look: for ring in 3..16 {
+        for k in 0..24 {
+            let a = f64::from(k) / 24.0 * std::f64::consts::TAU;
+            let r = f64::from(ring) * half * 0.06;
+            let p = LonLat::new(cx + a.cos() * r * 1.6, cy + a.sin() * r);
+            if p.lon < focus.0 + half * 0.25 || p.lon > focus.2 - half * 0.25 || p.lat < focus.1 + half * 0.15 || p.lat > focus.3 - half * 0.15 {
+                continue;
+            }
+            let clear = (0..12).all(|j| {
+                let b = f64::from(j) / 12.0 * std::f64::consts::TAU;
+                (1..=3).all(|s| water(&made, LonLat::new(p.lon + b.cos() * half * 0.05 * f64::from(s), p.lat + b.sin() * half * 0.04 * f64::from(s))))
+            });
+            if water(&made, p) && clear {
+                sea = p;
+                break 'look;
+            }
+        }
     }
-    let fit = |app: &mut App, west: f64, south: f64, east: f64, north: f64| {
-        let r = app.last_flat_rect;
-        let (a, b) = (app.cam2d.proj.forward_deg(west - app.cam2d.lon0, south), app.cam2d.proj.forward_deg(east - app.cam2d.lon0, north));
-        app.cam2d.fit_bounds(f64::from(r.width()), f64::from(r.height()), [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]);
-        app.nav_touched = true;
+    rig.begin("02-draw");
+    rig.note("画陆地：选「画陆地」画笔，按住鼠标拖动，涂出一座新岛");
+    rig.tool(Tool::DrawLand);
+    rig.app.brush_paint = true;
+    rig.app.brush_px = 22.0;
+    rig.idle(0.6);
+    let centre = rig.at(sea);
+    let blob: Vec<egui::Pos2> = (0..=48).map(|i| {
+        let t = i as f32 / 48.0;
+        let a = t * std::f32::consts::TAU * 1.6;
+        let r = 10.0 + 26.0 * t;
+        centre + egui::vec2(a.cos() * r * 1.4, a.sin() * r)
+    }).collect();
+    rig.drag(&blob, 2.8);
+    rig.idle(1.0);
+    rig.app.brush_paint = false;
+    // the island goes to the nearest country, with the territory brush
+    let near = tops.iter().copied().min_by(|a, b| {
+        let d = |c: map_core::EntityId| largest_face(&made, c).and_then(|f| inside_of(&made, f)).map_or(f64::MAX, |p| map_core::geom::geo_dist_deg(p, sea));
+        d(*a).total_cmp(&d(*b))
+    }).expect("a country");
+    let near_name = rig.app.doc.entities[&near].name.clone();
+    rig.note(&format!("领土画笔：以「{near_name}」为画笔，单击新岛，把它划入该国"));
+    rig.app.brush = Some(near);
+    rig.tool(Tool::Assign);
+    rig.idle(0.8);
+    rig.click(centre, 0.6);
+    rig.idle(2.0);
+    rig.end();
+
+    // a border drawn across the largest country, then provinces made for it
+    rig.begin("03-borders");
+    rig.note("切分：从边界上起笔，单击几点穿过国土，落回边界，把一块国土切成两半");
+    rig.tool(Tool::Split);
+    rig.idle(0.6);
+    let doc = rig.app.doc.clone();
+    let (outer, _) = doc.topo.face_planar(main_face);
+    let n = outer.len();
+    let mut cut = None;
+    for i in 0..n {
+        let j = (i + n / 2) % n;
+        let (a, b) = (LonLat::new(outer[i][0], outer[i][1]), LonLat::new(outer[j][0], outer[j][1]));
+        let mid = |t: f64, bend: f64| LonLat::new(a.lon + (b.lon - a.lon) * t - (b.lat - a.lat) * bend, a.lat + (b.lat - a.lat) * t + (b.lon - a.lon) * bend);
+        let inside = (1..40).all(|k| {
+            let t = f64::from(k) / 40.0;
+            let bend = 0.06 * (t * std::f64::consts::PI).sin();
+            doc.topo.face_at(mid(t, bend)) == main_face && doc.topo.face_at(mid(t, -bend)) == main_face
+        });
+        if inside && map_core::geom::geo_dist_deg(a, b) > half * 0.5 && rig.seen(a) && rig.seen(b) {
+            cut = Some((a, b));
+            break;
+        }
+    }
+    if let Some((a, b)) = cut {
+        let mid = |t: f64, bend: f64| LonLat::new(a.lon + (b.lon - a.lon) * t - (b.lat - a.lat) * bend, a.lat + (b.lat - a.lat) * t + (b.lon - a.lon) * bend);
+        for (k, p) in [a, mid(0.33, 0.04), mid(0.66, -0.04), b].into_iter().enumerate() {
+            let at = rig.at(p);
+            rig.click(at, if k == 0 { 0.7 } else { 0.5 });
+        }
+        rig.idle(0.5);
+        // the smaller half goes to a new country, with the territory brush
+        let halves: Vec<_> = rig.app.doc.faces_of(main).into_iter().filter(|f| !doc.topo.faces.contains_key(f) || *f == main_face).collect();
+        if let Some(&half_face) = halves.iter().min_by(|a, b| rig.app.doc.topo.face_area(**a, 6371.0).total_cmp(&rig.app.doc.topo.face_area(**b, 6371.0))) {
+            let at = inside_of(&rig.app.doc, half_face).map(|p| rig.at(p));
+            let name = "云州国";
+            let new = rig.app.doc.add_entity(map_core::EntityKind::Country, name);
+            rig.app.doc.entities.get_mut(&new).unwrap().color = [176, 200, 226, 255];
+            rig.idle(1.0);
+            rig.note(&format!("新建国家「{name}」，用领土画笔单击一半国土，把它划给新国"));
+            rig.app.brush = Some(new);
+            rig.tool(Tool::Assign);
+            rig.idle(0.8);
+            if let Some(at) = at {
+                rig.click(at, 0.7);
+            }
+            rig.idle(1.2);
+        }
+    } else {
+        println!("no line across the largest country");
+    }
+    rig.idle(1.2);
+    rig.note("自动划分：按面积把国家分成省份，边界尽量沿河流与山脊，再给每省设首府");
+    rig.tool(Tool::Select);
+    let pick = rig.at(main_at);
+    rig.click(pick, 0.6);
+    rig.idle(0.8);
+    let mut divided = Vec::new();
+    for (k, country) in tops.iter().copied().enumerate() {
+        if divided.len() >= 5 {
+            break;
+        }
+        let mut d = rig.app.doc.clone();
+        let Some(p) = largest_face(&d, country).and_then(|f| inside_of(&d, f)) else { continue };
+        if !rig.seen(p) {
+            continue;
+        }
+        let spec = map_core::partition::PartitionSpec { units: 4 + k % 4, seed: 7 + k as u64, provinces: true, ..Default::default() };
+        let Ok(units) = d.partition_plan(country, &spec).and_then(|plan| d.apply_partition(&plan, &spec)) else { continue };
+        for u in &units {
+            if let Some(at) = largest_face(&d, *u).and_then(|f| inside_of(&d, f)) {
+                let stem: String = d.entities[u].name.chars().take(2).collect();
+                let c = d.add_city(at, &format!("{stem}城"));
+                d.entities.get_mut(u).unwrap().capital = Some(c);
+            }
+        }
+        rig.app.doc = d;
+        divided.push(country);
+        rig.idle(0.9);
+    }
+    rig.app.selected = None;
+    rig.idle(1.6);
+    rig.end();
+
+    // a river from the inland to the sea, and towns along it
+    rig.begin("04-rivers");
+    rig.note("河流：选「河流」，单击加点，双击结束；起止点会吸附到海岸与其他河流");
+    rig.tool(Tool::River);
+    rig.idle(0.6);
+    let doc = rig.app.doc.clone();
+    let river_country = divided.iter().copied().find(|c| largest_face(&doc, *c).and_then(|f| inside_of(&doc, f)).is_some_and(|p| rig.app.last_flat_rect.shrink(160.0).contains(rig.at(p)))).unwrap_or(main);
+    let rf = largest_face(&doc, river_country).unwrap_or(main_face);
+    let source = inside_of(&doc, rf).unwrap_or(main_at);
+    // to the nearest coast in sight, not too near
+    let sea_side = |f: map_core::FaceId| f == map_core::topo::BACKGROUND || !doc.owner.contains_key(&f);
+    let mouth = doc.topo.edges.values()
+        .filter(|e| sea_side(e.left) != sea_side(e.right))
+        .flat_map(|e| e.pts.iter().copied())
+        .filter(|p| rig.seen(*p) && map_core::geom::geo_dist_deg(*p, source) > half * 0.3)
+        .min_by(|a, b| map_core::geom::geo_dist_deg(*a, source).total_cmp(&map_core::geom::geo_dist_deg(*b, source)))
+        .unwrap_or(source);
+    let along = |t: f64, side: f64| {
+        let wiggle = (t * std::f64::consts::PI * 2.0).sin() * 0.08 * (1.0 - t) + side;
+        LonLat::new(source.lon + (mouth.lon - source.lon) * t - (mouth.lat - source.lat) * wiggle, source.lat + (mouth.lat - source.lat) * t + (mouth.lon - source.lon) * wiggle)
     };
+    // (from a little off the province's seat, which a click would select)
+    let course: Vec<LonLat> = (0..=6).map(|k| along(0.12 + 0.88 * f64::from(k) / 6.0, 0.0)).collect();
+    for (k, p) in course.iter().enumerate() {
+        let at = rig.at(*p);
+        if k == course.len() - 1 {
+            rig.double_click(at, 0.45);
+        } else {
+            rig.click(at, if k == 0 { 0.7 } else { 0.4 });
+        }
+    }
+    rig.idle(1.4);
+    rig.note("城市：选「城市」，单击放下城市，自动取名并归入所在的省");
+    rig.tool(Tool::City);
+    rig.idle(0.6);
+    for t in [0.34, 0.6, 0.84] {
+        let at = rig.at(along(t, 0.07));
+        rig.click(at, 0.55);
+        rig.idle(0.3);
+    }
+    rig.idle(1.8);
+    rig.end();
 
-    // 1 · a world from nothing: three countries drawn, divided, settled
-    let mut doc = map_core::Document::new("新世界", 6371.0);
-    doc.meta.name = "新世界".into();
-    app.doc = doc.clone();
-    for _ in 0..30 {
-        step(&mut app, vec![], &mut shot);
-    }
-    fit(&mut app, -46.0, -26.0, 46.0, 26.0);
-    for _ in 0..30 {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot = begin("01-create");
-    for _ in 0..secs(0.6) {
-        step(&mut app, vec![], &mut shot);
-    }
-    let lands = [("青岚王国", (-17.0, 6.0), (15.0, 11.0), 1.0, [178, 205, 228, 255]), ("赤原共和国", (12.0, 2.0), (14.0, 13.0), 2.6, [240, 196, 160, 255]), ("白屿联邦", (31.0, -10.0), (8.0, 7.0), 4.1, [190, 222, 182, 255])];
-    let mut countries = Vec::new();
-    for (name, centre, size, seed, colour) in lands {
-        let id = doc.add_entity(EntityKind::Country, name);
-        doc.entities.get_mut(&id).unwrap().color = colour;
-        countries.push(id);
-        // drawn out with the brush, a stroke at a time
-        for k in 1..=10 {
-            let ring = coast(centre, size, seed, 0.25 + 0.075 * f64::from(k));
-            app.doc = overlay::apply(&doc, &ring, DrawIntent::Take(id)).expect("land").0;
-            for _ in 0..4 {
-                step(&mut app, vec![], &mut shot);
-            }
+    // history: from a chosen year, land changes hands; the years before keep theirs
+    let doc = rig.app.doc.clone();
+    let neighbour = doc.topo.edges.values().find_map(|e| {
+        let side = |f: &map_core::FaceId| doc.owner.get(f).map(|o| doc.top_ancestor(*o));
+        match (side(&e.left), side(&e.right)) {
+            (Some(l), Some(r)) if l == main && r != main => Some(r),
+            (Some(l), Some(r)) if r == main && l != main => Some(l),
+            _ => None,
         }
-        doc = app.doc.clone();
-        for _ in 0..secs(0.45) {
-            step(&mut app, vec![], &mut shot);
+    });
+    rig.begin("05-history");
+    rig.app.doc.set_year(Some(1450));
+    rig.idle(0.6);
+    rig.note("历史：时间轴定在 1450 年，用领土画笔把边境的几个省划给邻国");
+    rig.idle(1.0);
+    if let Some(n) = neighbour {
+        rig.app.brush = Some(n);
+        rig.tool(Tool::Assign);
+        let towards = largest_face(&doc, n).and_then(|f| inside_of(&doc, f)).unwrap_or(main_at);
+        let mut faces: Vec<_> = doc.faces_of_tree(main).into_iter().filter_map(|f| inside_of(&doc, f)).filter(|p| rig.seen(*p)).collect();
+        faces.sort_by(|a, b| map_core::geom::geo_dist_deg(*a, towards).total_cmp(&map_core::geom::geo_dist_deg(*b, towards)));
+        for p in faces.iter().take(3) {
+            let at = rig.at(*p);
+            rig.click(at, 0.6);
+            rig.idle(0.4);
         }
     }
-    for (i, &id) in countries.iter().enumerate() {
-        let spec = PartitionSpec { units: [7, 6, 3][i], seed: 11 + i as u64, provinces: true, ..Default::default() };
-        let provinces = doc.partition_plan(id, &spec).and_then(|plan| doc.apply_partition(&plan, &spec)).expect("provinces");
-        app.doc = doc.clone();
-        for _ in 0..secs(0.5) {
-            step(&mut app, vec![], &mut shot);
-        }
-        for (j, p) in provinces.iter().enumerate() {
-            let Some(face) = doc.faces_of(*p).into_iter().max_by(|&a, &b| doc.topo.face_area(a, doc.radius()).total_cmp(&doc.topo.face_area(b, doc.radius()))) else { continue };
-            let (outer, holes) = doc.topo.face_planar(face);
-            let Some(([x, y], _)) = map_core::geom::interior_point(&outer, &holes) else { continue };
-            let stem: String = doc.entities[p].name.chars().take(2).collect();
-            let city = doc.add_city(LonLat::new(x, y), &format!("{stem}城"));
-            doc.entities.get_mut(p).unwrap().capital = Some(city);
-            if j == 0 {
-                doc.entities.get_mut(&id).unwrap().capital = Some(city);
-            }
-        }
-        app.doc = doc.clone();
-        for _ in 0..secs(0.5) {
-            step(&mut app, vec![], &mut shot);
-        }
+    rig.idle(1.0);
+    rig.note("1449 年仍是原样，1450 年起才改变：每次修改只记在它所在的年份");
+    rig.tool(Tool::Select);
+    for y in [1449, 1450, 1449, 1450] {
+        rig.app.doc.set_year(Some(y));
+        rig.idle(1.1);
     }
-    for _ in 0..secs(1.6) {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot.take().unwrap().finish();
-    let created = doc.clone();
+    rig.idle(0.6);
+    rig.end();
+    rig.pointer = None;
 
-    // 2 · a finished world, zoomed into by the wheel
-    app.doc = map_io::project::load(&world).expect("the project");
-    app.doc.set_year(Some(2897));
-    for _ in 0..60 {
-        step(&mut app, vec![], &mut shot);
-    }
-    fit(&mut app, 108.0, 16.0, 158.0, 60.0);
-    for _ in 0..90 {
-        step(&mut app, vec![], &mut shot);
-    }
-    let r = app.last_flat_rect;
+    // ── 2 · a large project ──
+    let mut ithaer = map_io::project::load(&world).expect("the project");
+    ithaer.set_year(Some(2897));
+    rig.load(ithaer);
+    rig.view(108.0, 16.0, 158.0, 60.0, false);
+    rig.idle(1.2);
+    let r = rig.app.last_flat_rect;
     let cursor = r.center() + egui::vec2(-r.width() * 0.04, r.height() * 0.06);
-    step(&mut app, vec![egui::Event::PointerMoved(cursor)], &mut shot);
-    shot = begin("02-zoom");
-    for _ in 0..secs(1.0) {
-        step(&mut app, vec![], &mut shot);
-    }
-    for (notches, lines) in [(9, 1.0f32), (9, -1.0)] {
-        for n in 0..notches {
-            step(&mut app, vec![wheel(lines)], &mut shot);
-            for _ in 0..secs(if n == notches - 1 { 1.6 } else { 0.38 }) {
-                step(&mut app, vec![], &mut shot);
-            }
+    rig.pointer = Some(cursor);
+    rig.step(vec![egui::Event::PointerMoved(cursor)]);
+    rig.begin("06-zoom");
+    rig.note("大型工程：八百多个行政单位、七百多座城市");
+    rig.idle(1.4);
+    rig.note("滚轮缩放：国界、省界、城市与各级名称在各自的尺度淡入淡出");
+    for (notches, lines) in [(8, 1.0f32), (8, -1.0)] {
+        for k in 0..notches {
+            rig.step(vec![wheel(lines)]);
+            rig.idle(if k == notches - 1 { 1.6 } else { 0.4 });
         }
     }
-    shot.take().unwrap().finish();
-
-    // 3 · flown over to another continent, a country at a time
-    shot = begin("03-fly");
-    for (code, hold) in [("EL", 1.6), ("IT", 1.4), ("AK", 1.8)] {
-        app.selected = app.doc.entity_by_code(code);
-        app.zoom_to_selection(true);
-        for _ in 0..secs(1.4 + hold) {
-            step(&mut app, vec![], &mut shot);
-        }
+    rig.end();
+    rig.pointer = None;
+    rig.begin("07-fly");
+    rig.note("选中国家，「缩放到所选」：视图平滑飞往目标");
+    for (code, hold) in [("EL", 1.4), ("IT", 1.2), ("AK", 1.6)] {
+        rig.app.selected = rig.app.doc.entity_by_code(code);
+        rig.app.zoom_to_selection(true);
+        rig.idle(1.4 + hold);
     }
-    app.selected = None;
-    shot.take().unwrap().finish();
-
-    // 4 · the same land as a thematic map of its population
-    let political = app.doc.theme.clone();
-    fit(&mut app, -46.0, 17.0, 27.0, 50.0);
-    app.tab = crate::panels::Tab::Theme;
-    for _ in 0..30 {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot = begin("04-theme");
-    for _ in 0..secs(1.0) {
-        step(&mut app, vec![], &mut shot);
-    }
-    app.doc.theme = map_core::theme::ThemeSpec { mode: map_core::theme::ThemeMode::Choropleth, field_key: "population".into(), classes: 6, method: map_core::theme::ClassMethod::Quantile, ramp: vec![[255, 250, 214, 255], [214, 236, 182, 255], [140, 207, 186, 255], [72, 170, 194, 255], [37, 118, 180, 255], [34, 68, 140, 255]], ..political.clone() };
-    for _ in 0..secs(3.6) {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot.take().unwrap().finish();
-    app.doc.theme = political;
-    app.tab = crate::panels::Tab::Countries;
-
-    // 5 · the new world through its years: borders that move
-    let mut doc = created;
-    let [blue, red, green] = [countries[0], countries[1], countries[2]];
-    for (year, owner, centre, size, seed) in [
-        (1210, red, (-4.0, 2.0), (9.0, 7.0), 7.0),
-        (1340, green, (22.0, -4.0), (7.0, 6.0), 3.0),
-        (1455, blue, (6.0, 8.0), (8.0, 6.0), 5.0),
-        (1520, red, (-20.0, -2.0), (7.0, 6.0), 9.0),
-    ] {
-        doc.set_year(Some(year));
-        let ring = coast(centre, size, seed, 1.0);
-        doc = overlay::apply(&doc, &ring, DrawIntent::Expand(owner)).or_else(|_| overlay::apply(&doc, &ring, DrawIntent::Take(owner))).expect("a change of border").0;
-    }
-    doc.set_year(Some(1100));
-    app.doc = doc;
-    fit(&mut app, -46.0, -26.0, 46.0, 26.0);
-    for _ in 0..60 {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot = begin("05-years");
-    for _ in 0..secs(0.8) {
-        step(&mut app, vec![], &mut shot);
-    }
-    for y in [1150, 1210, 1280, 1340, 1400, 1455, 1520, 1600] {
-        app.doc.set_year(Some(y));
-        for _ in 0..secs(if y == 1600 { 1.4 } else { 0.9 }) {
-            step(&mut app, vec![], &mut shot);
-        }
-    }
-    shot.take().unwrap().finish();
-    app.doc = map_io::project::load(&world).expect("the project");
-    app.doc.set_year(Some(2897));
-
-    // 6 · the globe, turned from one continent to the other
-    app.layout = Layout::Globe;
-    app.globe.center_lat = 30.0;
-    app.globe.center_lon = 150.0;
-    for _ in 0..60 {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot = begin("06-globe");
-    let turn = secs(6.5);
+    rig.app.selected = None;
+    rig.end();
+    let political = rig.app.doc.theme.clone();
+    rig.view(-46.0, 17.0, 27.0, 50.0, false);
+    rig.app.tab = crate::panels::Tab::Theme;
+    rig.idle(0.6);
+    rig.begin("08-theme");
+    rig.note("专题图：按人口字段分位数分级设色，图例随之生成");
+    rig.idle(1.0);
+    rig.app.doc.theme = map_core::theme::ThemeSpec { mode: map_core::theme::ThemeMode::Choropleth, field_key: "population".into(), classes: 6, method: map_core::theme::ClassMethod::Quantile, ramp: ramp.clone(), ..political.clone() };
+    rig.idle(4.4);
+    rig.end();
+    rig.app.doc.theme = political;
+    rig.app.tab = crate::panels::Tab::Countries;
+    rig.app.layout = Layout::Globe;
+    rig.app.globe.center_lat = 30.0;
+    rig.app.globe.center_lon = 150.0;
+    rig.idle(1.0);
+    rig.begin("09-globe");
+    rig.note("同一份地图，在球体上转动查看");
+    let turn = 400;
     for i in 0..turn {
         let t = f64::from(i) / f64::from(turn);
-        let ease = t * t * (3.0 - 2.0 * t);
-        app.globe.center_lon = 150.0 - 150.0 * ease;
-        app.nav_touched = true;
-        step(&mut app, vec![], &mut shot);
+        rig.app.globe.center_lon = 150.0 - 150.0 * t * t * (3.0 - 2.0 * t);
+        rig.app.nav_touched = true;
+        rig.step(vec![]);
     }
-    let centre = egui::pos2(rect.width() * 0.4, rect.height() * 0.5);
-    step(&mut app, vec![egui::Event::PointerMoved(centre)], &mut shot);
-    for _ in 0..3 {
-        step(&mut app, vec![wheel(1.0)], &mut shot);
-        for _ in 0..secs(0.45) {
-            step(&mut app, vec![], &mut shot);
-        }
-    }
-    for _ in 0..secs(1.4) {
-        step(&mut app, vec![], &mut shot);
-    }
-    shot.take().unwrap().finish();
+    rig.idle(0.8);
+    rig.end();
+    rig.app.layout = Layout::Flat;
 
-    // 7 · its planet among the stars
-    app.layout = Layout::Flat;
-    app.star_map.open = true;
-    for _ in 0..60 {
-        step(&mut app, vec![], &mut shot);
+    // ── 3 · the real Earth, from public data ──
+    if let Some(earth) = std::env::var_os("ATLAS_TOUR_EARTH").map(PathBuf::from) {
+        use map_core::projection::Projection;
+        let earth = map_io::project::load(&earth).expect("the Earth");
+        let (countries, rivers) = (earth.countries().len(), earth.rivers.len());
+        let capitals = earth.entities.values().filter(|e| e.kind == map_core::EntityKind::City).count();
+        rig.load(blank.clone());
+        rig.app.cam2d.proj = Projection::EqualEarth;
+        rig.app.cam2d.lon0 = 10.0;
+        rig.view(-170.0, -60.0, 190.0, 84.0, false);
+        rig.idle(0.6);
+        rig.begin("10-earth");
+        rig.note("导入公开地理数据：Natural Earth 1:50m 国界、河流与城市（GeoJSON）");
+        rig.idle(1.4);
+        rig.app.doc = earth;
+        rig.idle(2.0);
+        rig.note("修复模式自动吸附、拼接共享边界：");
+        rig.note(&format!("{countries} 个国家与地区、{rivers} 段河流、{capitals} 座首都，属性成为数据字段"));
+        rig.idle(3.0);
+        for (proj, name) in [(Projection::Mercator, "墨卡托"), (Projection::Miller, "米勒"), (Projection::Equirectangular, "等距圆柱"), (Projection::EqualEarth, "Equal Earth 等积")] {
+            rig.note(&format!("切换投影：{name}"));
+            rig.app.cam2d.proj = proj;
+            rig.view(-170.0, -60.0, 190.0, 84.0, false);
+            rig.idle(2.0);
+        }
+        rig.note("专题图：各国人口估计（来自数据的 POP_EST 字段），分位数六级");
+        let political = rig.app.doc.theme.clone();
+        rig.app.tab = crate::panels::Tab::Theme;
+        rig.app.doc.theme = map_core::theme::ThemeSpec { mode: map_core::theme::ThemeMode::Choropleth, field_key: "人口估计".into(), classes: 6, method: map_core::theme::ClassMethod::Quantile, ramp: ramp.clone(), ..political.clone() };
+        rig.idle(4.2);
+        rig.app.doc.theme = political;
+        rig.app.tab = crate::panels::Tab::Countries;
+        rig.note("放大到欧洲：国界、河流与首都");
+        rig.view(-12.0, 34.0, 42.0, 66.0, true);
+        rig.idle(4.4);
+        rig.end();
     }
-    shot = begin("07-stars");
-    for _ in 0..secs(5.0) {
-        step(&mut app, vec![], &mut shot);
+
+    // ── 4 · a campaign and a battle: Russia, 1812 ──
+    if let Some(campaign) = std::env::var_os("ATLAS_TOUR_CAMPAIGN").map(PathBuf::from) {
+        let full = map_io::project::load(&campaign).expect("the campaign");
+        let tactical = |legend: &str| legend.starts_with("博罗季诺");
+        let mut doc = full.clone();
+        // everything of the war hidden at first, then shown as it happens
+        for (id, _) in full.rivers.iter().filter(|(_, r)| r.route.is_some() || tactical(&r.legend)) {
+            doc.rivers.get_mut(id).unwrap().hidden = true;
+        }
+        for id in full.symbols.keys() {
+            doc.symbols.get_mut(id).unwrap().hidden = true;
+        }
+        rig.app.cam2d.proj = map_core::projection::Projection::EqualEarth;
+        rig.app.cam2d.lon0 = 20.0;
+        rig.load(doc);
+        rig.view(2.0, 43.0, 46.0, 63.0, false);
+        rig.idle(1.0);
+        // a line drawn out over some seconds, as the army went
+        let grow = |rig: &mut Rig, id: map_core::doc::LineId, secs: f64| {
+            let pts = full.rivers[&id].pts.clone();
+            let dense: Vec<LonLat> = pts.windows(2).flat_map(|w| (0..12).map(move |k| {
+                let t = f64::from(k) / 12.0;
+                LonLat::new(w[0].lon + (w[1].lon - w[0].lon) * t, w[0].lat + (w[1].lat - w[0].lat) * t)
+            })).chain(pts.last().copied()).collect();
+            let n = (secs * 60.0) as usize;
+            for i in 1..=n {
+                let upto = (dense.len() * i / n).max(2);
+                let r = rig.app.doc.rivers.get_mut(&id).unwrap();
+                r.hidden = false;
+                r.pts = dense[..upto].to_vec();
+                rig.step(vec![]);
+            }
+            rig.app.doc.rivers.get_mut(&id).unwrap().pts = pts;
+        };
+        let show = |rig: &mut Rig, name: &str, on: bool| {
+            for (id, _) in full.symbols.iter().filter(|(_, s)| s.name == name) {
+                rig.app.doc.symbols.get_mut(id).unwrap().hidden = !on;
+            }
+        };
+        let named = |name: &str| full.rivers.iter().find(|(_, r)| r.name == name).map(|(id, _)| *id).unwrap_or_else(|| panic!("no line {name} in the campaign"));
+        let set_lines = |rig: &mut Rig, which: &dyn Fn(&map_core::doc::LineFeature) -> bool, on: bool| {
+            for (id, _) in full.rivers.iter().filter(|(_, r)| which(r)) {
+                rig.app.doc.rivers.get_mut(id).unwrap().hidden = !on;
+            }
+        };
+        let set_marks = |rig: &mut Rig, which: &dyn Fn(&map_core::symbol::MapSymbol) -> bool, on: bool| {
+            for (id, _) in full.symbols.iter().filter(|(_, s)| which(s)) {
+                rig.app.doc.symbols.get_mut(id).unwrap().hidden = !on;
+            }
+        };
+        rig.begin("11-campaign");
+        rig.note("模拟历史战役：1812 年拿破仑远征俄国（底图为 1815 年欧洲疆域）");
+        rig.idle(2.6);
+        rig.note("6 月 24 日，大军团约 42 万人渡过涅曼河；箭头宽度表示兵力");
+        grow(&mut rig, named("大军团渡涅曼河东进"), 2.6);
+        rig.view(13.0, 47.0, 43.0, 59.5, true);
+        rig.idle(0.6);
+        grow(&mut rig, named("进向斯摩棱斯克"), 1.8);
+        show(&mut rig, "斯摩棱斯克战役 8月", true);
+        rig.note("8 月斯摩棱斯克，9 月 7 日博罗季诺，9 月 14 日进入莫斯科");
+        rig.idle(0.8);
+        grow(&mut rig, named("进向莫斯科"), 2.6);
+        show(&mut rig, "博罗季诺战役 9月7日", true);
+        rig.idle(0.8);
+        show(&mut rig, "莫斯科大火 9月", true);
+        rig.idle(2.0);
+        rig.end();
+
+        // the battle itself, close up
+        rig.begin("12-borodino");
+        rig.note("放大到博罗季诺战场：同一张地图，从上千公里到几公里");
+        set_marks(&mut rig, &|s| !tactical(&s.legend), false);
+        rig.view(35.69, 55.445, 35.95, 55.585, true);
+        rig.idle(0.8);
+        set_lines(&mut rig, &|r| r.route.is_some() && !tactical(&r.legend), false);
+        rig.idle(1.8);
+        set_lines(&mut rig, &|r| tactical(&r.legend) && (r.route.is_none() || r.legend.ends_with("道路")), true);
+        set_marks(&mut rig, &|s| tactical(&s.legend), true);
+        rig.note("地形与工事：科洛恰河、新旧斯摩棱斯克大道、凸角堡与大炮垒");
+        rig.idle(3.0);
+        rig.note("双方阵线：俄军依托河谷布防，法军在西侧展开");
+        for name in ["博罗季诺·俄军阵线", "博罗季诺·法军阵线"] {
+            grow(&mut rig, named(name), 1.4);
+        }
+        rig.idle(0.6);
+        rig.note("清晨起法军三路进攻：凸角堡、大炮垒与南翼乌季察");
+        for name in ["达武与内伊攻击凸角堡", "欧仁攻击大炮垒", "波尼亚托夫斯基迂回乌季察"] {
+            grow(&mut rig, named(name), 1.4);
+        }
+        rig.idle(0.6);
+        rig.note("俄军反击后退守，双方伤亡逾七万，库图佐夫当夜撤离战场");
+        grow(&mut rig, named("俄军反击"), 1.2);
+        rig.idle(2.6);
+        rig.end();
+
+        // and back: the retreat
+        rig.begin("13-retreat");
+        set_lines(&mut rig, &|r| tactical(&r.legend), false);
+        set_marks(&mut rig, &|s| tactical(&s.legend), false);
+        set_lines(&mut rig, &|r| r.route.is_some() && !tactical(&r.legend) && r.legend != "法军撤退", true);
+        for name in ["斯摩棱斯克战役 8月", "博罗季诺战役 9月7日", "莫斯科大火 9月"] {
+            show(&mut rig, name, true);
+        }
+        rig.view(13.0, 47.0, 43.0, 59.5, true);
+        rig.note("10 月撤出莫斯科，冬季撤退；黑色箭头为撤退的兵力");
+        rig.idle(2.0);
+        grow(&mut rig, named("撤离莫斯科"), 2.2);
+        show(&mut rig, "小雅罗斯拉夫韦茨 10月24日", true);
+        rig.idle(0.4);
+        grow(&mut rig, named("退过别列津纳河"), 2.8);
+        show(&mut rig, "克拉斯诺伊 11月", true);
+        show(&mut rig, "别列津纳河 11月26—29日", true);
+        rig.note("12 月退出俄国时已不足十万人");
+        rig.idle(3.0);
+        rig.end();
     }
-    shot.take().unwrap().finish();
-    app.star_map.open = false;
+
+    // ── 5 · among the stars ──
+    rig.app.cam2d.lon0 = 0.0;
+    rig.load(map_io::project::load(&world).expect("the project"));
+    rig.app.star_map.open = true;
+    rig.idle(1.0);
+    rig.begin("14-stars");
+    rig.note("星图：恒星系与轨道，推算日食与月食");
+    rig.idle(5.0);
+    rig.end();
+    rig.app.star_map.open = false;
     println!("the tour is in {}", out.display());
-    app.on_exit();
+    rig.app.on_exit();
     crate::shutdown::finish();
 }

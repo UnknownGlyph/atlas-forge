@@ -1,3 +1,10 @@
+//! Playing the timeline: the map steps through the years (the years with
+//! recorded changes or a fixed step, going to the latest one due when
+//! frames fall behind, over a set duration, optionally paced by the
+//! calendar, looped or not, for the whole map or a local view), and the same
+//! schedule can be exported as a video on a worker thread with progress and
+//! cancellation (stopped when the app closes).
+
 use crate::{app::App, i18n::tr};
 use eframe::egui;
 use map_core::{

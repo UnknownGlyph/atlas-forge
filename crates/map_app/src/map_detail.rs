@@ -494,9 +494,12 @@ impl App {
                 order.insert(0, way);
             }
             let area_at = |w: usize| Rect::from_min_size(f.places[w], extent).expand(1.0);
+            // (tested a little inside its margin: a symbol's name is set just
+            // beyond the box its own symbol claims, and boxes that only touch
+            // count as meeting, which kept every such name off the map)
             let clear = order.iter().copied().find(|w| {
                 let area = area_at(*w);
-                !taken.intersects(area) && !symbols.intersects(area.shrink(1.5))
+                !taken.intersects(area.shrink(1.5)) && !symbols.intersects(area.shrink(1.5))
             });
             let way = clear.unwrap_or(if f.held { 0 } else { order[0] });
             let wanted = f.wanted && (f.held || clear.is_some());

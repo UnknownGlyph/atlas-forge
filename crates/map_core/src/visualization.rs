@@ -1,4 +1,15 @@
 //! Shared authored visualization rules and evaluated data for both desktop shells.
+//!
+//! A visualization ([`Spec`]) is a named chart or map overlay: a kind of
+//! plot, where its rows come from ([`Data`]: typed rows, a map field over
+//! the entities, an entity's field over years, a world-view field over
+//! records or over years, the relation network, or a profile through the
+//! environment or terrain) and a [`Rule`] that transforms each value
+//! (`x`, `value`, `year`; not for a relation plot) and colours and sizes
+//! it. [`Spec::evaluate`] gives the rows ([`Dataset`]); the project's specs
+//! live in [`Project`], one of which may be shown on the map
+//! ([`apply_to_map`]: icons at the rows' places, or land shaded by value,
+//! continuously or by class).
 use crate::{
     doc::EntityId,
     environment::{Field, Layer},
@@ -17,6 +28,7 @@ use std::{
     sync::Arc,
 };
 
+/// How a visualization is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Plot {
     #[default]
@@ -30,6 +42,7 @@ pub enum Plot {
 }
 
 impl Plot {
+    /// Every kind, in menu order.
     pub const ALL: [Self; 7] = [
         Self::Bars,
         Self::Curve,
@@ -39,6 +52,7 @@ impl Plot {
         Self::Symbols,
         Self::Choropleth,
     ];
+    /// Its name in the menu.
     pub fn name(self) -> &'static str {
         match self {
             Self::Bars => "统计柱状图",
@@ -51,11 +65,13 @@ impl Plot {
         }
     }
 
+    /// Whether it is drawn on the map (and may be the map's overlay).
     pub fn geographic(self) -> bool {
         matches!(self, Self::Symbols | Self::Choropleth)
     }
 }
 
+/// The shape of a map icon.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Icon {
     #[default]
@@ -66,7 +82,9 @@ pub enum Icon {
 }
 
 impl Icon {
+    /// Every shape, in menu order.
     pub const ALL: [Self; 4] = [Self::Circle, Self::Diamond, Self::Triangle, Self::Square];
+    /// Its name in the menu.
     pub fn name(self) -> &'static str {
         match self {
             Self::Circle => "圆形",
@@ -76,6 +94,8 @@ impl Icon {
         }
     }
 
+    /// Its outline around the origin (y down), `radius` to the corners (a
+    /// circle as twelve points).
     pub fn vertices(self, radius: f32) -> Vec<[f32; 2]> {
         let (n, start) = match self {
             Self::Circle => (12, 0.0),
@@ -92,6 +112,9 @@ impl Icon {
     }
 }
 
+/// One data row: a label, its x (typed in, a year, a distance or a row
+/// number), its value,
+/// and optionally a place and the object it stands for (for the map).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub label: String,
@@ -101,6 +124,7 @@ pub struct Row {
     pub node: Option<Node>,
 }
 
+/// Years from `from` to `until` every `step` (the last always included).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Years {
     pub from: i32,
@@ -119,6 +143,7 @@ impl Default for Years {
 }
 
 impl Years {
+    /// The years sampled (at most about 5000).
     fn indices(self) -> Result<Vec<i32>, String> {
         let len = i64::from(self.until) - i64::from(self.from);
         if self.step == 0 || len < 0 || len.div_euclid(i64::from(self.step)) > 5000 {
@@ -134,6 +159,17 @@ impl Years {
     }
 }
 
+/// Where a visualization's rows come from:
+/// - `Rows`: typed in or imported (at most 250 000);
+/// - `MapField`: a field of every entity existing in the map's year that
+///   has a value (only top-level ones if asked);
+/// - `MapHistory`: one entity's field in each sampled year where it exists
+///   and has a value;
+/// - `Property`: a world-view field over the records (of a schema);
+/// - `RecordHistory`: one record's field in each sampled year;
+/// - `Network`: the records and their relations (edges);
+/// - `Transect`: an environment layer (or the terrain's elevation) sampled
+///   along a great circle.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Data {
     Rows(Vec<Row>),
@@ -173,6 +209,11 @@ impl Default for Data {
     }
 }
 
+/// How rows are turned into marks: the transform of each value (over `x`,
+/// `value`, `year`), the colour ramp (2–12 stops), fixed bounds (else the
+/// data's range), class breaks for a thematic map (at most 24), the icon,
+/// its smallest and largest radius, whether icons carry labels, and the unit
+/// shown in the legend.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub expression: String,
@@ -205,6 +246,7 @@ impl Default for Rule {
 }
 
 impl Rule {
+    /// The transform parsed (at most 512 bytes; only `x`, `value`, `year`).
     fn ast(&self) -> Result<expr::Ast, String> {
         if self.expression.len() > 512 {
             return Err("可视化公式最多可输入 512 字节。".into());
@@ -221,6 +263,7 @@ impl Rule {
         Ok(ast)
     }
 
+    /// A valid transform, ramp, bounds, breaks and radii.
     pub fn validate(&self) -> Result<(), String> {
         self.ast()?;
         if !(2..=12).contains(&self.ramp.len())
@@ -237,6 +280,8 @@ impl Rule {
         Ok(())
     }
 
+    /// The bounds values are scaled between: fixed ones, else the rows' range
+    /// (0–1 without rows).
     pub fn scale(&self, rows: &[Row]) -> [f64; 2] {
         self.bounds.unwrap_or_else(|| {
             let [lo, hi] = rows
@@ -252,6 +297,7 @@ impl Rule {
         })
     }
 
+    /// Where `value` falls between the bounds (0–1; the middle when they are equal).
     fn fraction(value: f64, [low, high]: [f64; 2]) -> f64 {
         if high == low {
             0.5
@@ -260,12 +306,14 @@ impl Rule {
         }
     }
 
+    /// The ramp's colour for a value.
     pub fn color(&self, value: f64, bounds: [f64; 2]) -> [u8; 4] {
         let t = Self::fraction(value, bounds);
         theme::sample_ramp(&self.ramp, t)
     }
 }
 
+/// A visualization: name, plot, data and rule.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Spec {
     pub name: String,
@@ -274,6 +322,8 @@ pub struct Spec {
     pub rule: Rule,
 }
 
+/// The project's visualizations by id (`last`: the last id handed out), and
+/// the one shown on the map.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Project {
     last: Id,
@@ -282,6 +332,8 @@ pub struct Project {
 }
 
 impl Project {
+    /// Add a visualization (`None`) or replace one; a replaced one that is no
+    /// longer geographic stops being the map's overlay.
     pub fn insert(&mut self, id: Option<Id>, spec: Spec) -> Result<Id, String> {
         spec.validate()?;
         let id = if let Some(id) = id {
@@ -300,6 +352,7 @@ impl Project {
         Ok(id)
     }
 
+    /// Ids handed out, the overlay geographic, every spec valid.
     pub fn validate(&self) -> Result<(), String> {
         if self
             .overlay
@@ -315,6 +368,8 @@ impl Project {
     }
 }
 
+/// Evaluated rows, the relation edges between them (row indices and the
+/// name of the relation's type; only for a network) and warnings (at most 12).
 #[derive(Clone, Debug, Default)]
 pub struct Dataset {
     pub rows: Vec<Row>,
@@ -322,6 +377,7 @@ pub struct Dataset {
     pub warnings: Vec<String>,
 }
 
+/// An icon to draw on the map at a place.
 #[derive(Clone, Debug)]
 pub struct MapIcon {
     pub at: LonLat,
@@ -331,11 +387,14 @@ pub struct MapIcon {
     pub label: String,
 }
 
+/// A longitude and latitude in range.
 fn point_valid(point: LonLat) -> bool {
     (-180.0..=180.0).contains(&point.lon) && (-90.0..=90.0).contains(&point.lat)
 }
 
 impl Spec {
+    /// A name, a valid rule, data within its limits, and a network for a
+    /// relations plot.
     pub fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("请填写可视化名称。".into());
@@ -381,6 +440,10 @@ impl Spec {
         Ok(())
     }
 
+    /// The rows (in the map's year, or for a history in each sampled year),
+    /// each value transformed by the rule; rows whose transform has no value
+    /// are dropped. A relation plot keeps its rows as they are (1 + the
+    /// number of relations) with their edges.
     pub fn evaluate(&self, doc: &Document) -> Result<Dataset, String> {
         self.validate()?;
         let board = WorldBook::current(doc);
@@ -544,6 +607,9 @@ impl Spec {
     }
 }
 
+/// The records (of a schema) existing in the year, each valued 1 + the
+/// number of its relations (of a kind) with other records listed, and those
+/// relations as edges.
 fn network(doc: &Document, schema: Option<Id>, relation: Option<Id>) -> Result<Dataset, String> {
     let catalog = Catalog::get(doc).ok_or("工程还没有世界观资料。")?;
     let mut out = Dataset::default();
@@ -580,6 +646,10 @@ fn network(doc: &Document, schema: Option<Id>, relation: Option<Id>) -> Result<D
     Ok(out)
 }
 
+/// An environment layer sampled along the great circle from `from` to
+/// `to`, at a spacing worked out from `samples` (no finer than 0.001°);
+/// points with no value are left out (elevation may come from the terrain
+/// instead); x is the distance in km.
 fn transect(
     doc: &Document,
     from: LonLat,
@@ -623,6 +693,7 @@ fn transect(
     })
 }
 
+/// The objects on the current board linked to each record in the year.
 fn record_anchors(doc: &Document) -> BTreeMap<Id, Vec<Node>> {
     let mut anchors = BTreeMap::<_, BTreeSet<_>>::new();
     let Some(book) = &doc.book else {
@@ -646,6 +717,8 @@ fn record_anchors(doc: &Document) -> BTreeMap<Id, Vec<Node>> {
         .collect()
 }
 
+/// The objects on the board a row stands for: the ones its record is
+/// linked to, or its own object.
 fn linked_nodes(row: &Row, board: u64, records: &BTreeMap<Id, Vec<Node>>) -> Vec<Node> {
     if let Some(Node::Record(id)) = row.node {
         records.get(&id).cloned().unwrap_or_default()
@@ -657,6 +730,12 @@ fn linked_nodes(row: &Row, board: u64, records: &BTreeMap<Id, Vec<Node>>) -> Vec
     }
 }
 
+/// Draw the map's overlay into the thematic result: icons sized by the
+/// square root of the value's place between the bounds (at the row's place,
+/// else at the objects it is linked to), or land faces shaded by the mean of
+/// the rows over each (of the linked countries and faces, or at the row's
+/// place), continuously or by class, with a legend when there is data; the
+/// overlay's name becomes the title.
 pub fn apply_to_map(doc: &Document, active: &mut ThemeResult) {
     let Some(project) = &doc.visualization else {
         return;
@@ -801,6 +880,7 @@ pub fn same_map_inputs(a: &Document, b: &Document) -> bool {
         }
 }
 
+/// A row at a place (longitude wrapped).
 pub fn place_row(label: String, x: f64, value: f64, lon: f64, lat: f64) -> Row {
     Row {
         label,

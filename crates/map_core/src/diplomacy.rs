@@ -1,9 +1,17 @@
 //! Historical relations and agreements between political entities.
+//!
+//! Each [`Agreement`] joins two or more countries of the political layer for
+//! a span of years (alliance, trade, war…), may point at an event on the
+//! timeline, and, with diplomatic lines shown on the political layer, is
+//! drawn in the years it holds as lines from its first visible party to
+//! the others. A party deleted later keeps its place in the record
+//! ([`Document::diplomatic_name`]).
 use crate::doc::{Document, EntityId, EntityKind, POLITICAL};
 use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, sync::Arc};
 
+/// The kind of relation (its colour on the map).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     Alliance,
@@ -17,6 +25,7 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Every kind, in menu order.
     pub const ALL: [Self; 7] = [
         Self::Alliance,
         Self::Cooperation,
@@ -26,6 +35,7 @@ impl Kind {
         Self::War,
         Self::Other,
     ];
+    /// Its name in the menu.
     pub fn name(self) -> &'static str {
         match self {
             Self::Alliance => "同盟",
@@ -37,6 +47,7 @@ impl Kind {
             Self::Other => "自定义",
         }
     }
+    /// The colour of its lines on the map.
     pub fn color(self) -> [u8; 3] {
         match self {
             Self::Alliance => [27, 118, 109],
@@ -48,6 +59,8 @@ impl Kind {
     }
 }
 
+/// A relation between countries: name, kind, the parties, the years it
+/// holds (both ends included), an event of the timeline and a note.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agreement {
     pub name: String,
@@ -60,12 +73,14 @@ pub struct Agreement {
 }
 
 impl Agreement {
+    /// Holds in `year` (always, without a year).
     pub fn visible(&self, year: Option<i32>) -> bool {
         year.is_none_or(|y| {
             self.from.is_none_or(|from| y >= from) && self.until.is_none_or(|end| y <= end)
         })
     }
 
+    /// Named, at least two parties, years in order.
     fn validate(&self) -> Result<(), String> {
         if self.name.trim().is_empty() {
             return Err("外交关系需要名称".into());
@@ -80,6 +95,7 @@ impl Agreement {
     }
 }
 
+/// The map's agreements by id (`next`: the next id).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Diplomacy {
     pub records: OrdMap<u64, Agreement>,
@@ -87,6 +103,7 @@ pub struct Diplomacy {
 }
 
 impl Diplomacy {
+    /// Every agreement valid; ids below the counter.
     pub fn validate(&self) -> Result<(), String> {
         for agreement in self.records.values() {
             agreement.validate()?;
@@ -99,6 +116,8 @@ impl Diplomacy {
 }
 
 impl Document {
+    /// Add an agreement (`None`) or replace one. New parties must be countries
+    /// of the political layer (parties already in it may since have been deleted).
     pub fn save_agreement(&mut self, id: Option<u64>, agreement: Agreement) -> Result<u64, String> {
         agreement.validate()?;
         let previous = self
@@ -136,6 +155,7 @@ impl Document {
         Ok(id)
     }
 
+    /// Remove an agreement.
     pub fn remove_agreement(&mut self, id: u64) -> Result<(), String> {
         self.diplomacy
             .as_mut()
@@ -144,6 +164,7 @@ impl Document {
             .ok_or_else(|| "外交关系已不存在".into())
     }
 
+    /// A party's name, or a placeholder for a country since deleted.
     pub fn diplomatic_name(&self, id: EntityId) -> String {
         self.entities
             .get(&id)

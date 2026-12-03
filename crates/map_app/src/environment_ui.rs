@@ -1,3 +1,12 @@
+//! The environment window (and Studio page): settings, bindings to
+//! world-view records and formulas of `map_core::environment`, the layer
+//! shown over the map and its opacity, saved versions, and hand edits on
+//! cells picked on the map. A result is computed on a worker thread from a
+//! copy of the document: in live mode shortly after the map stops changing,
+//! otherwise when asked or after a cell is edited; a result whose tracked
+//! inputs no longer match the map is dropped. The layer is drawn as a
+//! picture over the land (`raster`).
+
 use crate::{app::App, i18n::tr};
 use eframe::egui;
 use map_core::{

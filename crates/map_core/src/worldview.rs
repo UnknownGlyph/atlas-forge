@@ -1,4 +1,21 @@
 //! Project-wide, user-defined types, records, relationships, and temporal rules.
+//!
+//! The "world view" (设定) catalogue lives in the world book and is shared
+//! by every board of a project. It has four parts:
+//!
+//! - [`Schema`]: a user-defined entity type (人物, 家族, 矿产…) with typed
+//!   [`Field`]s; a numeric field may carry a [`Rule`] computing it.
+//! - [`Record`]: one entry of a schema, each field a [`Series`] (a base
+//!   value, dated values, and an optional pinned value that wins).
+//! - [`RelationType`] and [`Relation`]: typed links between records.
+//! - [`Template`]: preset values for new records.
+//!
+//! [`Catalog::validate`] checks ids, references and types, and that no
+//! computed field depends on itself within its type (a cycle through
+//! related records is caught when evaluated). [`Evaluation`] works a
+//! record's fields out for one year, following rules into related records,
+//! linked map entities and faces, and the environment simulation, caching
+//! each value and refusing cycles.
 use crate::{
     doc::{Document, EntityId},
     expr,
@@ -11,8 +28,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+/// Identifier of any catalogue item (schema, record, relation type,
+/// relation or template), from one counter for all of them (an undo can
+/// hand a number out again).
 pub type Id = u64;
 
+/// The type of a field's value.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Kind {
     #[default]
@@ -22,6 +43,7 @@ pub enum Kind {
     Reference,
 }
 
+/// A field's value; a reference names another record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Value {
     Text(String),
@@ -31,6 +53,7 @@ pub enum Value {
 }
 
 impl Value {
+    /// The empty value of a kind (none for a reference: it must name a record).
     pub fn blank(kind: Kind) -> Option<Self> {
         Some(match kind {
             Kind::Text => Self::Text(String::new()),
@@ -40,6 +63,7 @@ impl Value {
         })
     }
 
+    /// The number, if this is one.
     pub fn as_number(&self) -> Option<f64> {
         match self {
             Self::Number(n) => Some(*n),
@@ -47,6 +71,8 @@ impl Value {
         }
     }
 
+    /// Whether the value fits a field of `kind`: numbers must be finite and
+    /// references must name a record that exists.
     fn matches(&self, kind: Kind, catalog: &Catalog) -> bool {
         match (self, kind) {
             (Self::Text(_), Kind::Text) | (Self::Flag(_), Kind::Flag) => true,
@@ -57,6 +83,7 @@ impl Value {
     }
 }
 
+/// Which way a relation is followed from a record.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Direction {
     #[default]
@@ -65,6 +92,7 @@ pub enum Direction {
     Both,
 }
 
+/// How the values gathered by a rule input are combined.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Aggregate {
     #[default]
@@ -75,6 +103,7 @@ pub enum Aggregate {
 }
 
 impl Aggregate {
+    /// The items combined; `None` when there are none or the result is not finite.
     fn combine(self, items: impl IntoIterator<Item = f64>) -> Option<f64> {
         let mut items = items.into_iter();
         let first = items.next()?;
@@ -95,6 +124,14 @@ impl Aggregate {
     }
 }
 
+/// A rule variable bound to something outside the record:
+/// - `Environment`: an environment layer over the map places the record is
+///   linked to (within each place cells weigh by area; the places then
+///   count equally);
+/// - `MapField`: a numeric field of the linked entities, or the area of the
+///   linked faces, in the year each link points at;
+/// - `RelatedCount`: how many records the record is related to by a kind;
+/// - `RelatedField`: a numeric field of those related records, combined.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Input {
     Environment {
@@ -117,12 +154,15 @@ pub enum Input {
     },
 }
 
+/// A numeric field computed by an expression (`crate::expr`) over the
+/// record's other numeric fields, `year`, `map_area` and the named inputs.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
     pub expression: String,
     pub inputs: BTreeMap<String, Input>,
 }
 
+/// One field of a schema: display name, unit, type, default and rule.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Field {
     pub name: String,
@@ -132,6 +172,8 @@ pub struct Field {
     pub rule: Option<Rule>,
 }
 
+/// A user-defined entity type: its fields by key (keys are identifiers;
+/// `year` and `map_area` are reserved for rules).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Schema {
     pub name: String,
@@ -139,6 +181,8 @@ pub struct Schema {
     pub fields: BTreeMap<String, Field>,
 }
 
+/// A field's values for one record: `base` for all years, `history` from
+/// each year on, and `pinned`, which overrides both (and any rule).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     pub base: Option<Value>,
@@ -147,6 +191,8 @@ pub struct Series {
 }
 
 impl Series {
+    /// The value entered by hand for `year`: the latest dated value at or
+    /// before it (the last one when no year is given), else the base value.
     pub fn manual(&self, year: Option<i32>) -> Option<&Value> {
         let dated = match year {
             Some(year) => self.history.range(..=year).next_back(),
@@ -155,6 +201,8 @@ impl Series {
         dated.map(|(_, v)| v).or(self.base.as_ref())
     }
 
+    /// Set (or with `None` remove) the entry of `year` alone, or the base
+    /// value when no year is given.
     pub fn write(&mut self, year: Option<i32>, value: Option<Value>) {
         match (year, value) {
             (Some(year), Some(value)) => {
@@ -168,6 +216,8 @@ impl Series {
     }
 }
 
+/// One entry of a schema: name, lifespan and visibility (`meta`), and
+/// its fields' values by key.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub schema: Id,
@@ -176,6 +226,8 @@ pub struct Record {
     pub values: BTreeMap<String, Series>,
 }
 
+/// A kind of relation, optionally restricted to records of a source and
+/// a target schema.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RelationType {
     pub name: String,
@@ -184,6 +236,7 @@ pub struct RelationType {
     pub target: Option<Id>,
 }
 
+/// A relation of a kind from one record to another, with its own lifespan.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Relation {
     pub kind: Id,
@@ -192,6 +245,7 @@ pub struct Relation {
     pub meta: Meta,
 }
 
+/// Preset values (and lifespan) for new records of a schema.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Template {
     pub name: String,
@@ -200,6 +254,8 @@ pub struct Template {
     pub values: BTreeMap<String, Value>,
 }
 
+/// The whole world view: everything by id. `last` is the last id handed
+/// out; items are shared (`Arc`) so documents and undo steps share them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Catalog {
     last: Id,
@@ -210,6 +266,8 @@ pub struct Catalog {
     pub templates: OrdMap<Id, Arc<Template>>,
 }
 
+/// Ready-made schemas with a record template and, for some, relation
+/// types, to start from.
 #[derive(Clone, Copy)]
 pub enum Starter {
     Family,
@@ -218,8 +276,10 @@ pub enum Starter {
 }
 
 impl Starter {
+    /// Every starter, in menu order.
     pub const ALL: [Self; 3] = [Self::Family, Self::Person, Self::Minerals];
 
+    /// Its name in the menu (also the name of the template it adds).
     pub fn name(self) -> &'static str {
         match self {
             Self::Family => "家族与谱系",
@@ -228,6 +288,8 @@ impl Starter {
         }
     }
 
+    /// Add the starter's schema (reusing an identical one), its relation
+    /// types and its template; returns the main schema.
     pub fn install(self, catalog: &mut Catalog) -> Result<Id, String> {
         let text = |name: &str| Field { name: name.into(), ..Default::default() };
         let number = |name: &str, unit: &str| Field {
@@ -296,6 +358,7 @@ impl Starter {
     }
 }
 
+/// An identical schema already in the catalogue, else a new one.
 fn install_schema(catalog: &mut Catalog, definition: Schema) -> Result<Id, String> {
     let existing = catalog.schemas.iter().find(|(_, schema)| schema.as_ref() == &definition).map(|(id, _)| *id);
     if let Some(id) = existing { return Ok(id); }
@@ -304,6 +367,7 @@ fn install_schema(catalog: &mut Catalog, definition: Schema) -> Result<Id, Strin
     Ok(id)
 }
 
+/// A relation type of this name between these schemas, unless one exists.
 fn install_relation(catalog: &mut Catalog, name: &str, source: Id, target: Id) -> Result<(), String> {
     if !catalog.relation_types.values().any(|r| r.name == name && r.source == Some(source) && r.target == Some(target)) {
         let id = catalog.alloc()?;
@@ -314,6 +378,7 @@ fn install_relation(catalog: &mut Catalog, name: &str, source: Id, target: Id) -
     Ok(())
 }
 
+/// A field or variable key: a letter or `_`, then letters, digits or `_`.
 fn key_valid(key: &str) -> bool {
     let mut chars = key.chars();
     chars
@@ -322,6 +387,7 @@ fn key_valid(key: &str) -> bool {
         && chars.all(|ch| ch.is_alphanumeric() || ch == '_')
 }
 
+/// Names may not be blank.
 fn require_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() {
         return Err("请填写名称。".into());
@@ -329,6 +395,7 @@ fn require_name(name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A lifespan may not end before it starts.
 fn validate_meta(meta: &Meta) -> Result<(), String> {
     if matches!((meta.from, meta.until), (Some(start), Some(end)) if end < start) {
         return Err("结束年早于开始年。".into());
@@ -336,6 +403,7 @@ fn validate_meta(meta: &Meta) -> Result<(), String> {
     Ok(())
 }
 
+/// A rule's expression parsed (at most 512 bytes).
 fn parse_rule(rule: &Rule) -> Result<expr::Ast, String> {
     if rule.expression.len() > 512 {
         return Err("数值规则最多可输入 512 字节。".into());
@@ -344,10 +412,12 @@ fn parse_rule(rule: &Rule) -> Result<expr::Ast, String> {
 }
 
 impl Catalog {
+    /// The project's catalogue, if it has one.
     pub fn get(doc: &Document) -> Option<&Self> {
         doc.book.as_ref()?.worldview.as_deref()
     }
 
+    /// The project's catalogue to change (made, with a world book, when missing).
     pub fn edit(doc: &mut Document) -> &mut Self {
         Arc::make_mut(
             WorldBook::edit(doc)
@@ -356,11 +426,14 @@ impl Catalog {
         )
     }
 
+    /// A new id for any item.
     pub fn alloc(&mut self) -> Result<Id, String> {
         self.last = self.last.checked_add(1).ok_or("设定条目标识已用尽。")?;
         Ok(self.last)
     }
 
+    /// A new record named `name` with the template's schema, lifespan and
+    /// values (as base values); not yet added.
     pub fn from_template(&self, id: Id, name: String) -> Result<Record, String> {
         let template = self.templates.get(&id).ok_or("模板已移除。")?;
         require_name(&name)?;
@@ -384,12 +457,17 @@ impl Catalog {
         })
     }
 
+    /// The years in which records and relations begin or end (the first
+    /// year after an end) and the years of values entered by date. (A rule
+    /// that reads the year may change in other years too.)
     pub fn change_years(&self) -> BTreeSet<i32> {
         let mut years = BTreeSet::new();
         self.extend_years(&mut years, None);
         years
     }
 
+    /// Add the years in which records (all, or those in `ids`) and their
+    /// relations begin, end (the year after) or have a dated value.
     pub fn extend_years(&self, years: &mut BTreeSet<i32>, ids: Option<&BTreeSet<Id>>) {
         let mut meta = |m: &Meta| {
             years.extend(m.from);
@@ -414,6 +492,11 @@ impl Catalog {
         }
     }
 
+    /// Check the whole catalogue: ids unique and handed out, names given,
+    /// references to existing items, relation ends of the right schemas,
+    /// values of the right types, rules well formed, and no computed field
+    /// depending on itself within its type (a cycle through other records
+    /// is found when evaluated).
     pub fn validate(&self) -> Result<(), String> {
         let mut ids = BTreeSet::new();
         for &id in self
@@ -482,6 +565,7 @@ impl Catalog {
         Ok(())
     }
 
+    /// A record: named, its schema exists, every value fits its field.
     fn validate_record(&self, record: &Record) -> Result<(), String> {
         require_name(&record.name)?;
         validate_meta(&record.meta)?;
@@ -507,6 +591,9 @@ impl Catalog {
         Ok(())
     }
 
+    /// A schema: keys valid and not reserved, defaults of the right type, rules
+    /// only on numeric fields, every variable a numeric field, `year`,
+    /// `map_area` or a bound input, and no cycle among computed fields.
     fn validate_schema(&self, schema: &Schema) -> Result<(), String> {
         require_name(&schema.name)?;
         let mut dependencies = BTreeMap::new();
@@ -574,6 +661,8 @@ impl Catalog {
     }
 }
 
+/// Depth-first check that computed field `key` does not depend on itself
+/// within its type (at most 64 unfinished fields on the path at once).
 fn validate_order<'a>(
     key: &'a str,
     dependencies: &'a BTreeMap<String, Vec<String>>,
@@ -594,6 +683,7 @@ fn validate_order<'a>(
     Ok(())
 }
 
+/// Where a resolved value came from, in the order they are tried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Pinned,
@@ -602,12 +692,19 @@ pub enum Source {
     Default,
 }
 
+/// A field's value for a year and its source.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Resolved {
     pub value: Value,
     pub source: Source,
 }
 
+/// Field values worked out for one year, with caches: values by record and
+/// key, the visible relations by record, the map links by record, map field
+/// values, the maps' views in other years and their areas. `active` holds
+/// the fields being worked out (a cycle is an error); `upstream` marks an
+/// evaluation made for the environment simulation, which may not read the
+/// environment's own output.
 pub struct Evaluation<'a> {
     doc: &'a Document,
     book: &'a WorldBook,
@@ -624,6 +721,7 @@ pub struct Evaluation<'a> {
 }
 
 impl<'a> Evaluation<'a> {
+    /// An evaluation of the project's catalogue in `year` (none without one).
     pub fn new(doc: &'a Document, year: Option<i32>) -> Option<Self> {
         let book = doc.book.as_deref()?;
         let catalog = book.worldview.as_deref()?;
@@ -670,12 +768,17 @@ impl<'a> Evaluation<'a> {
         })
     }
 
+    /// As [`Evaluation::new`], for inputs of the environment simulation.
     pub(crate) fn for_environment(doc: &'a Document, year: Option<i32>) -> Option<Self> {
         let mut evaluation = Self::new(doc, year)?;
         evaluation.upstream = true;
         Some(evaluation)
     }
 
+    /// The value of field `key` of record `id` (cached; an error on a cycle,
+    /// on more than 64 lookups under way at once, or on an unknown record or
+    /// field). `None` when the record is not there in the year or the field
+    /// has no value.
     pub fn get(&mut self, id: Id, key: &str) -> Result<Option<Resolved>, String> {
         let token = (id, key.to_owned());
         if let Some(value) = self.values.get(&token) {
@@ -690,6 +793,8 @@ impl<'a> Evaluation<'a> {
         result
     }
 
+    /// Pinned, then entered by hand, then computed by the rule, then the
+    /// field's default.
     fn resolve(&mut self, id: Id, key: &str) -> Result<Option<Resolved>, String> {
         let record = self
             .catalog
@@ -751,10 +856,12 @@ impl<'a> Evaluation<'a> {
         }))
     }
 
+    /// A field's value as a number.
     fn number(&mut self, id: Id, key: &str) -> Result<Option<f64>, String> {
         Ok(self.get(id, key)?.and_then(|r| r.value.as_number()))
     }
 
+    /// The records related to `id` by `kind` in `direction` that exist in the year.
     fn related(&self, id: Id, kind: Id, direction: Direction) -> BTreeSet<Id> {
         self.relations
             .get(&id)
@@ -777,6 +884,7 @@ impl<'a> Evaluation<'a> {
             .collect()
     }
 
+    /// The value of a bound rule input for record `id`.
     fn input(&mut self, id: Id, binding: &Input) -> Result<Option<f64>, String> {
         match binding {
             Input::Environment { layer, aggregate } => {
@@ -812,6 +920,10 @@ impl<'a> Evaluation<'a> {
         }
     }
 
+    /// An environment layer over the map places linked to record `id`: a
+    /// whole map, a face, an entity without a position over its land (cells
+    /// whose owner chain reaches it), or the position of anything that has
+    /// one.
     fn environment_input(
         &self,
         id: Id,
@@ -875,6 +987,8 @@ impl<'a> Evaluation<'a> {
         }))
     }
 
+    /// A map value over the entities and faces linked to record `id`, each in
+    /// the year its link points at (else its map's year).
     fn map_input(&mut self, id: Id, key: &str, aggregate: Aggregate) -> Option<f64> {
         let targets: BTreeSet<_> = self
             .links
@@ -898,6 +1012,8 @@ impl<'a> Evaluation<'a> {
         )
     }
 
+    /// One map value: a numeric field (or area) of an entity existing in
+    /// `year`, or the area of a face other than the background. Maps are viewed in other years through cached copies.
     fn map_number(&mut self, node: Node, year: Option<i32>, key: &str) -> Option<f64> {
         let cache_key = (node, year, key.to_owned());
         if let Some(value) = self.map_fields.get(&cache_key) {

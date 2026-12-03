@@ -295,7 +295,7 @@ pub fn build_with(polys: &[SourcePolygon], first_id: u64, forced: &[LonLat]) -> 
         let rs = &face_rings[f];
         let outer = expand(&rs[0]);
         let holes = rs[1..].iter().map(|r| expand(r)).collect();
-        topo.faces.insert(*f, Face { kind: FaceKind::Land, outer, holes, rev: 0, bbox: [0.0; 4] });
+        topo.faces.insert(*f, Face { kind: FaceKind::Land, outer, holes, rev: 0, bbox: [0.0; 4], area: Default::default() });
     }
 
     bprof("faces");
@@ -334,7 +334,7 @@ pub fn build_with(polys: &[SourcePolygon], first_id: u64, forced: &[LonLat]) -> 
                     e.left = f;
                 }
             }
-            topo.faces.insert(f, Face { kind: FaceKind::Water, outer: ring, holes: vec![], rev: 0, bbox: [0.0; 4] });
+            topo.faces.insert(f, Face { kind: FaceKind::Water, outer: ring, holes: vec![], rev: 0, bbox: [0.0; 4], area: Default::default() });
             let bb = geom::bbox(&planar);
             lakes.push((f, planar, bb));
         } else {

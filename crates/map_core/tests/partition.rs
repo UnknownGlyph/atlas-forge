@@ -162,3 +162,47 @@ fn a_lake_and_an_enclave_inside_stay() {
         assert!((enclave(&d2) - enclave0).abs() < 1e-6 * enclave0, "plan {seed}: the enclave {} km² became {} km²", enclave0, enclave(&d2));
     }
 }
+
+/// Every country of three wizard worlds cut three ways (even sizes, along
+/// rivers; free sizes; provinces): how many plans and applications fail,
+/// how even the even ones are, and how long it all takes. A measurement:
+/// `cargo test --release -p map_core --test partition -- --ignored --nocapture`.
+#[test]
+#[ignore]
+fn every_country_of_three_worlds_three_ways() {
+    let started = std::time::Instant::now();
+    let (mut tried, mut refused, mut failed, mut spread) = (0, 0, 0, Vec::new());
+    for seed in [3u64, 9, 21] {
+        let (d, _) = generate(&WorldSpec { seed, ..WorldSpec::default() }).unwrap();
+        for e in d.countries() {
+            for spec in [
+                PartitionSpec { units: 4, seed: 7, ..PartitionSpec::default() },
+                PartitionSpec { units: 6, seed: 7, balance: false, ..PartitionSpec::default() },
+                PartitionSpec { units: 8, seed: 7, provinces: true, ..PartitionSpec::default() },
+            ] {
+                tried += 1;
+                let Ok(plan) = d.partition_plan(e, &spec) else {
+                    refused += 1;
+                    continue;
+                };
+                let mut d2 = d.clone();
+                match d2.apply_partition(&plan, &spec) {
+                    Ok(units) if spec.balance && !spec.provinces => {
+                        let areas = d2.areas_by_entity();
+                        let a: Vec<f64> = units.iter().map(|u| areas.get(u).copied().unwrap_or(0.0)).collect();
+                        let mean = a.iter().sum::<f64>() / a.len() as f64;
+                        spread.push(a.iter().fold(0.0f64, |m, x| m.max((x / mean - 1.0).abs())));
+                    }
+                    Ok(_) => {}
+                    Err(_) => failed += 1,
+                }
+            }
+        }
+    }
+    spread.sort_by(f64::total_cmp);
+    let p = |q: f64| spread.get(((spread.len() as f64 - 1.0) * q).round() as usize).copied().unwrap_or(0.0);
+    eprintln!(
+        "{tried} partitions: {refused} refused (too small), {failed} failed to apply; even ones off the mean by P50 {:.1}% / P90 {:.1}% / P95 {:.1}% / max {:.1}%; {:.1} s",
+        p(0.5) * 100.0, p(0.9) * 100.0, p(0.95) * 100.0, p(1.0) * 100.0, started.elapsed().as_secs_f64()
+    );
+}

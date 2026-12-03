@@ -1,0 +1,150 @@
+//! The higher-level edits and the geography a model plans them with: each
+//! does one whole thing on the draft from a year, and the world opened is
+//! never touched; what a request may ask for is bounded.
+
+use map_api::Session;
+use serde_json::{json, Value};
+
+fn call(s: &mut Session, name: &str, args: Value) -> Value {
+    let (text, err) = map_api::mcp::call(s, name, &args);
+    assert!(!err, "{name}: {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn fails(s: &mut Session, name: &str, args: Value) -> String {
+    let (text, err) = map_api::mcp::call(s, name, &args);
+    assert!(err, "{name} should fail: {text}");
+    text
+}
+
+fn world() -> Session {
+    Session::new(map_core::testworld::history_world(&Default::default()).0, "测试世界")
+}
+
+/// Two neighbours in 1800, the first with the most land.
+fn pair(s: &mut Session) -> (u64, u64) {
+    let list = call(s, "entities_list", json!({"kind": "country", "year": 1800}));
+    let a = list["result"]["items"][0]["id"].as_u64().unwrap();
+    let n = call(s, "entity_neighbours", json!({"id": a, "year": 1800}));
+    let b = n["result"]["neighbours"][0]["id"].as_u64().expect("a neighbour");
+    (a, b)
+}
+
+#[test]
+fn neighbours_outlines_and_adjacency_agree() {
+    let mut s = world();
+    let (a, b) = pair(&mut s);
+    let n = call(&mut s, "entity_neighbours", json!({"id": a, "year": 1800}))["result"].clone();
+    assert!(n["perimeter_km"].as_f64().unwrap() > 0.0);
+    let shares: f64 = n["neighbours"].as_array().unwrap().iter().map(|x| x["share"].as_f64().unwrap()).sum();
+    assert!(shares <= 1.001, "{shares}");
+    // the same border seen from the other side
+    let back = call(&mut s, "entity_neighbours", json!({"id": b, "year": 1800}))["result"].clone();
+    let there = back["neighbours"].as_array().unwrap().iter().find(|x| x["id"] == a).expect("a is b's neighbour too");
+    assert!((there["border_km"].as_f64().unwrap() - n["neighbours"][0]["border_km"].as_f64().unwrap()).abs() <= 1.0);
+    let adj = call(&mut s, "world_adjacency", json!({"year": 1800}))["result"].clone();
+    assert!(adj["pairs"].as_array().unwrap().iter().any(|p| (p["a"] == a && p["b"] == b) || (p["a"] == b && p["b"] == a)));
+    let o = call(&mut s, "entity_outline", json!({"id": a, "year": 1800, "max_points": 60}))["result"].clone();
+    let points: usize = o["outlines"].as_array().unwrap().iter().map(|x| x["outline"].as_array().unwrap().len()).sum();
+    assert!((4..=60).contains(&points), "{points}");
+    assert!(o["inside_point"].is_array());
+}
+
+#[test]
+fn an_annexation_and_a_secession_from_a_year() {
+    let mut s = world();
+    let original = s.original().clone();
+    let (a, b) = pair(&mut s);
+    let area = |s: &mut Session, id: u64, year: i32| call(s, "entity_get", json!({"id": id, "year": year}))["result"]["in_context_year"]["area_km2"].as_f64().unwrap_or(0.0);
+    let (a0, b0) = (area(&mut s, a, 1800), area(&mut s, b, 1800));
+    assert!(a0 > 0.0 && b0 > 0.0);
+    call(&mut s, "edit_annex", json!({"from": a, "to": b, "year": 1800}));
+    // from 1800 the taker holds both, the taken has ended; before, nothing changed
+    assert!((area(&mut s, b, 1800) - (a0 + b0)).abs() < 1.0 + 1e-3 * (a0 + b0));
+    let gone = call(&mut s, "entity_get", json!({"id": a, "year": 1800}))["result"]["in_context_year"].clone();
+    assert_ne!(gone["presence"], "exists");
+    assert!((area(&mut s, a, 1799) - area(&mut Session::new(original.clone(), "o"), a, 1799)).abs() < 1.0);
+    // part of it breaks away again
+    let mid = {
+        let o = call(&mut s, "entity_outline", json!({"id": b, "year": 1850}))["result"].clone();
+        o["inside_point"][0].as_f64().unwrap()
+    };
+    let r = call(&mut s, "edit_secede", json!({"from": b, "name": "东岸共和国", "east_of": mid, "year": 1850, "color": "#2a6f97"}));
+    let new = r["result"]["result"]["entity"].as_u64().unwrap();
+    assert!(r["result"]["result"]["moved_km2"].as_f64().unwrap() > 0.0);
+    let got = call(&mut s, "entity_get", json!({"id": new, "year": 1850}))["result"]["in_context_year"].clone();
+    assert_eq!(got["presence"], "exists");
+    let before = call(&mut s, "entity_get", json!({"id": new, "year": 1849}))["result"]["in_context_year"].clone();
+    assert_ne!(before["presence"], "exists");
+    assert_eq!(s.original(), &original, "the world opened is untouched");
+}
+
+#[test]
+fn a_campaign_with_arrows_as_wide_as_the_force_and_battles_on_the_timeline() {
+    let mut s = Session::new(map_core::sample::demo_world(), "示例世界");
+    let r = call(&mut s, "edit_campaign", json!({
+        "name": "东征", "year": 1200, "max_width": 30,
+        "stages": [
+            {"points": [[0, 0], [5, 1], [10, 0]], "strength": 400},
+            {"points": [[10, 0], [15, 2]], "strength": 100}
+        ],
+        "battles": [{"name": "河口之战", "lon": 10, "lat": 0, "note": "决定性的一战"}]
+    }))["result"]["result"].clone();
+    assert_eq!(r["routes"].as_array().unwrap().len(), 2);
+    let routes: Vec<_> = s.doc().rivers.values().filter(|l| l.legend == "东征").collect();
+    let widths: Vec<f32> = routes.iter().map(|l| l.route.unwrap().width).collect();
+    assert!(widths.contains(&30.0), "{widths:?}");
+    assert!(widths.iter().any(|w| *w < 10.0), "a quarter of the force, a narrow arrow: {widths:?}");
+    assert!(routes.iter().all(|l| l.route.unwrap().broad));
+    assert!(s.doc().symbols.values().any(|m| m.name == "河口之战" && m.kind == map_core::symbol::SymbolKind::Battle));
+    assert!(s.doc().events.iter().any(|e| e.name == "河口之战" && e.year == 1200 && e.note == "决定性的一战"));
+    // a front line with teeth, and a symbol
+    call(&mut s, "edit_add_route", json!({"points": [[0, 5], [3, 6]], "deco": "teeth", "color": "#aa2026", "dash": "solid", "flip": true}));
+    assert!(s.doc().rivers.values().any(|l| l.route.is_some_and(|r| r.deco == map_core::deco::Deco::Teeth && r.deco_flip)));
+    call(&mut s, "edit_add_symbol", json!({"kind": "fort", "lon": 2, "lat": 3, "name": "北堡"}));
+    assert!(s.doc().symbols.values().any(|m| m.name == "北堡"));
+}
+
+#[test]
+fn a_new_world_only_in_a_blank_one() {
+    let mut s = Session::from_arg("--blank").unwrap();
+    let r = call(&mut s, "edit_generate_world", json!({"seed": 7, "countries": 12, "rivers": 4, "style": "western"}))["result"]["result"].clone();
+    assert!(r["countries"].as_u64().unwrap() >= 6);
+    assert!(s.doc().countries().len() >= 6);
+    fails(&mut s, "edit_generate_world", json!({"seed": 8}));
+    call(&mut s, "edit_auto_colour", json!({}));
+    let c = s.doc().countries()[0];
+    let name = s.doc().entities[&c].name.clone();
+    call(&mut s, "edit_set_capital", json!({"entity": c.0, "name": "新都", "lon": 1.0, "lat": 1.0}));
+    assert!(s.doc().entities[&c].capital.is_some());
+    call(&mut s, "edit_set_theme", json!({"mode": "political"}));
+    fails(&mut s, "edit_delete", json!({"entity": name}));
+    call(&mut s, "edit_delete", json!({"entity": c.0, "force": true}));
+    assert!(!s.doc().entities.contains_key(&c));
+}
+
+#[test]
+fn what_a_request_may_ask_is_bounded() {
+    let mut s = Session::new(map_core::sample::demo_world(), "示例世界");
+    fails(&mut s, "edit_add_river", json!({"points": [[0, 0], [1e308, 0]]}));
+    fails(&mut s, "edit_add_river", json!({"points": [[0, 0], [0, 95]]}));
+    let many: Vec<Value> = (0..100_001).map(|i| json!([f64::from(i % 90), 0.0])).collect();
+    fails(&mut s, "edit_add_route", json!({"points": many}));
+    fails(&mut s, "edit_rename", json!({"entity": 1, "name": "名".repeat(500)}));
+    fails(&mut s, "edit_add_symbol", json!({"kind": "dragon", "lon": 0, "lat": 0}));
+    // files: only inside the server's folder, never over files it did not write
+    let dir = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let mut s = Session::new(map_core::sample::demo_world(), "示例世界").with_outputs(map_api::guard::Outputs::Within(dir.path().into()));
+    call(&mut s, "edit_add_label", json!({"text": "北海", "lon": 0, "lat": 10}));
+    call(&mut s, "draft_save", json!({"path": "draft.atlas"}));
+    assert!(dir.path().join("draft.atlas").exists());
+    call(&mut s, "draft_save", json!({"path": "draft.atlas"}));
+    fails(&mut s, "draft_save", json!({"path": other.path().join("x.atlas").display().to_string()}));
+    fails(&mut s, "draft_save", json!({"path": "../x.atlas"}));
+    std::fs::write(dir.path().join("theirs.atlas"), b"keep").unwrap();
+    fails(&mut s, "draft_save", json!({"path": "theirs.atlas"}));
+    assert_eq!(std::fs::read(dir.path().join("theirs.atlas")).unwrap(), b"keep");
+    let (text, err) = map_api::mcp::call(&mut s, "preview_render", &json!({"path": other.path().join("p.png").display().to_string()}));
+    assert!(err, "{text}");
+}
