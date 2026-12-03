@@ -328,7 +328,7 @@ impl App {
 
     /// Fill the flat view with the selection and turn the globe to it.
     /// (`smoothly`: fly there, not in one jump).
-    fn zoom_to_selection(&mut self, smoothly: bool) {
+    pub(crate) fn zoom_to_selection(&mut self, smoothly: bool) {
         let pts = self.selection_points();
         if pts.is_empty() {
             return;
