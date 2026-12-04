@@ -270,7 +270,7 @@ pub fn build_with(polys: &[SourcePolygon], first_id: u64, forced: &[LonLat]) -> 
             let (na, nb) = (node(&mut topo, k[s]), node(&mut topo, k[e_end]));
             let id = EdgeId(topo.alloc());
             let pts = k[s + 1..e_end].iter().map(|x| original.get(x).copied().unwrap_or_else(|| unkey(*x))).collect();
-            topo.put_edge(id, Edge { a: na, b: nb, pts, left: a.left.unwrap_or(UNSET), right: a.right.unwrap_or(UNSET), bbox: [0.0; 4] });
+            topo.put_edge(id, Edge { a: na, b: nb, pts, left: a.left.unwrap_or(UNSET), right: a.right.unwrap_or(UNSET), bbox: [0.0; 4], smooth: false });
             chain.push(id);
             s = e_end;
         }

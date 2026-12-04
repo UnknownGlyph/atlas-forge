@@ -184,6 +184,7 @@ fn main() {
         underlays: vec![],
         geometry_gen: scene.geometry_gen,
         globe_detail: GlobeDetail::Prewarm,
+        local: None,
     };
     let mut gpu = MapGpu::new(&device, format, 4);
     let mut camera = GlobeCamera::default();

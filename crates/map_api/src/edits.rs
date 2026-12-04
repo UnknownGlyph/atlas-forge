@@ -39,6 +39,40 @@ fn colour(s: &str) -> Result<[u8; 4], ApiError> {
     Ok([(v >> 16) as u8, (v >> 8) as u8, v as u8, 255])
 }
 
+/// How an outline from a request is drawn: `natural` (fractal detail
+/// below the shape given, drawn as a smooth curve), `smooth` (a smooth
+/// curve through the points) or `straight` (as given).
+fn outline(args: &Value, default: &'static str) -> Result<&'static str, ApiError> {
+    match args.get("outline").and_then(Value::as_str).unwrap_or(default) {
+        "natural" => Ok("natural"),
+        "smooth" => Ok("smooth"),
+        "straight" => Ok("straight"),
+        other => Err(ApiError::BadRequest(format!("outline 应为 natural、smooth 或 straight，而不是“{other}”"))),
+    }
+}
+
+/// A seed from the points themselves: the same request, the same detail.
+fn seed_of(pts: &[LonLat]) -> u64 {
+    pts.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, p| {
+        (h ^ p.lon.to_bits()).wrapping_mul(0x100_0000_01b3).rotate_left(17) ^ p.lat.to_bits()
+    })
+}
+
+/// Draw a region with its outline as asked (see [`outline`]); a natural
+/// outline that cannot be built falls back to a smooth one.
+fn draw_region(d: &Document, ring: &[LonLat], intent: map_core::overlay::DrawIntent, how: &str) -> Result<(Document, map_core::overlay::OverlayReport), ApiError> {
+    use map_core::overlay::{apply, apply_smooth};
+    let result = match how {
+        "natural" => {
+            let detailed = map_core::smooth::natural(ring, true, 0.18, seed_of(ring));
+            apply_smooth(d, &detailed, &[], intent, &detailed).or_else(|_| apply_smooth(d, ring, &[], intent, ring))
+        }
+        "smooth" => apply_smooth(d, ring, &[], intent, ring),
+        _ => apply(d, ring, intent),
+    };
+    result.map_err(ApiError::Failed)
+}
+
 fn points(v: &Value, k: &str) -> Result<Vec<LonLat>, ApiError> {
     crate::guard::points(v, k)
 }
@@ -292,14 +326,14 @@ impl Session {
                     }
                     None => (map_core::overlay::DrawIntent::AddLand, "无主".to_string()),
                 };
-                let (next, rep) = map_core::overlay::apply(&d, &ring, intent).map_err(ApiError::Failed)?;
+                let (next, rep) = draw_region(&d, &ring, intent, outline(args, "natural")?)?;
                 d = next;
                 let km2 = rep.added_km2 + rep.taken.iter().map(|t| t.1).sum::<f64>();
                 (json!({"added_km2": rep.added_km2.round(), "claimed_km2": km2.round()}), format!("{when}，画出陆地 {:.0} km²（{who}）", km2))
             }
             "edit.draw_lake" => {
                 let ring = points(args, "polygon")?;
-                let (next, rep) = map_core::overlay::apply(&d, &ring, map_core::overlay::DrawIntent::CarveWater).map_err(ApiError::Failed)?;
+                let (next, rep) = draw_region(&d, &ring, map_core::overlay::DrawIntent::CarveWater, outline(args, "natural")?)?;
                 d = next;
                 (json!({"water_km2": rep.carved_km2.round()}), format!("{when}，挖出水域 {:.0} km²", rep.carved_km2))
             }
@@ -309,8 +343,14 @@ impl Session {
                     return Err(ApiError::BadRequest("河流至少需要两个点".into()));
                 }
                 let name = crate::guard::optional_text(args, "name", crate::guard::NAME)?;
+                let how = outline(args, "natural")?;
+                let pts = if how == "natural" { map_core::smooth::natural(&pts, false, 0.15, seed_of(&pts)) } else { pts };
                 let id = LineId(d.topo.alloc());
                 d.rivers.insert(id, LineFeature { name: name.clone(), pts, route: None, legend: String::new(), show_name: !name.is_empty(), hidden: false });
+                // a smooth curve through its points, refined for every zoom
+                if how != "straight" {
+                    let _ = d.curve_from_points(id, true);
+                }
                 (json!({"river": id.0}), format!("河流“{name}”"))
             }
             "edit.set_visibility" => (set_visibility(&mut d, args)?, "修改地图显示".into()),

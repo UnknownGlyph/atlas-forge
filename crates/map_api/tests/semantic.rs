@@ -148,3 +148,18 @@ fn what_a_request_may_ask_is_bounded() {
     let (text, err) = map_api::mcp::call(&mut s, "preview_render", &json!({"path": other.path().join("p.png").display().to_string()}));
     assert!(err, "{text}");
 }
+
+#[test]
+fn outlines_are_natural_unless_asked_straight() {
+    let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
+    call(&mut s, "edit_draw_land", json!({"polygon": [[0, 0], [20, 0], [20, 15], [0, 15]]}));
+    let coast: Vec<_> = s.doc().topo.edges.values().cloned().collect();
+    assert!(!coast.is_empty() && coast.iter().all(|e| e.smooth));
+    assert!(coast.iter().map(|e| e.pts.len()).sum::<usize>() > 100, "detail below the shape given");
+    call(&mut s, "edit_draw_land", json!({"polygon": [[40, 0], [50, 0], [50, 10], [40, 10]], "outline": "straight"}));
+    assert!(s.doc().topo.edges.values().any(|e| !e.smooth && e.pts.len() < 8));
+    fails(&mut s, "edit_draw_land", json!({"polygon": [[60, 0], [70, 0], [70, 10]], "outline": "wavy"}));
+    call(&mut s, "edit_add_river", json!({"points": [[5, 5], [12, 8]], "name": "甲河"}));
+    let (id, river) = s.doc().rivers.iter().next().map(|(id, r)| (*id, r.clone())).unwrap();
+    assert!(s.doc().curves.contains_key(&id) && river.pts.len() > 20, "{}", river.pts.len());
+}

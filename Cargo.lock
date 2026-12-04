@@ -2048,6 +2048,7 @@ version = "0.2.5-alpha"
 dependencies = [
  "bytemuck",
  "earcutr",
+ "geo",
  "glam",
  "imbl",
  "map_core",

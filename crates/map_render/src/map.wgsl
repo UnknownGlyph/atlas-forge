@@ -1,5 +1,8 @@
 // Shared map shader: one geometry, many projections.
 // Vertices carry relative lon/lat in degrees (lon - lon0); projection happens here.
+// Close views (modes 2 and 3, `local.rs`) carry coordinates already worked
+// out on the CPU relative to a point near the view: projected units on the
+// flat map, gnomonic coordinates (planet radii) on the globe.
 
 struct View {
     view_proj: mat4x4<f32>,
@@ -9,6 +12,8 @@ struct View {
     light: vec4<f32>,        // globe light direction
     line_color: array<vec4<f32>, 15>,
     line_width: array<vec4<f32>, 15>,
+    // globe, close up: the frame's origin, east and north (unit vectors)
+    axes: array<vec4<f32>, 3>,
 };
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -48,21 +53,60 @@ fn sphere(ll: vec2<f32>) -> vec3<f32> {
     return vec3<f32>(cos(lat) * sin(lon), sin(lat), cos(lat) * cos(lon));
 }
 
+// 0: flat map, 1: globe, 2: flat map close up, 3: globe close up
+fn mode() -> u32 {
+    return u32(view.viewport.z + 0.5);
+}
+
 fn is_globe() -> bool {
-    return view.viewport.z > 0.5;
+    let m = mode();
+    return m == 1u || m == 3u;
+}
+
+fn is_local() -> bool {
+    return mode() >= 2u;
+}
+
+// Globe close up: the position of the point at gnomonic coordinates `q`
+// relative to the frame's origin o, normalize(o + v) - o with v = e qx + n qy,
+// written without the difference of two near-equal numbers.
+fn tangent(q: vec2<f32>) -> vec3<f32> {
+    let o = view.axes[0].xyz;
+    let v = view.axes[1].xyz * q.x + view.axes[2].xyz * q.y;
+    let v2 = dot(q, q);
+    let s = sqrt(1.0 + v2);
+    return v / s - o * (v2 / (s * (1.0 + s)));
+}
+
+// A point on the unit sphere (for shading and the horizon).
+fn world_of(ll: vec2<f32>) -> vec3<f32> {
+    if (mode() == 3u) {
+        return view.axes[0].xyz + tangent(ll);
+    }
+    return sphere(ll);
 }
 
 fn to_clip(ll: vec2<f32>) -> vec4<f32> {
-    if (is_globe()) {
+    let m = mode();
+    if (m == 3u) {
+        // cam_pos: the origin less the eye; view_proj puts the eye at 0
+        return view.view_proj * vec4<f32>(tangent(ll) + view.cam_pos.xyz, 1.0);
+    }
+    if (m == 1u) {
         return view.view_proj * vec4<f32>(sphere(ll), 1.0);
     }
-    let xy = (project2d(ll) - view.center.xy) * view.center.z / (view.viewport.xy * 0.5);
+    var p = ll;
+    if (m == 0u) {
+        p = project2d(ll);
+    }
+    let xy = (p - view.center.xy) * view.center.z / (view.viewport.xy * 0.5);
     return vec4<f32>(xy, 0.0, 1.0);
 }
 
-// Globe: is a surface point on the visible hemisphere?
+// Globe: is a surface point on the visible hemisphere? (A close view is
+// cut to its window, all of it in sight.)
 fn visible(world: vec3<f32>) -> bool {
-    return !is_globe() || dot(normalize(world), view.cam_pos.xyz) >= 1.0;
+    return !is_globe() || is_local() || dot(normalize(world), view.cam_pos.xyz) >= 1.0;
 }
 
 fn shade(world: vec3<f32>) -> f32 {
@@ -83,8 +127,8 @@ fn vs_fill(@location(0) ll: vec2<f32>, @location(1) slot: u32) -> FillOut {
     var o: FillOut;
     o.color = colors[slot];
     if (is_globe()) {
-        o.world = sphere(ll);
-        o.pos = view.view_proj * vec4<f32>(o.world, 1.0);
+        o.world = world_of(ll);
+        o.pos = to_clip(ll);
     } else {
         o.pos = to_clip(ll);
     }
@@ -124,17 +168,17 @@ fn vs_line(@builtin(vertex_index) vi: u32, @location(0) p0: vec2<f32>, @location
     var c0: vec4<f32>;
     var c1: vec4<f32>;
     if (is_globe()) {
-        let a = sphere(p0);
-        let b = sphere(p1);
+        let a = world_of(p0);
+        let b = world_of(p1);
         // Segments are at most two degrees long. The interpolated positions
         // have length at least cos(1°), so both endpoints this far behind
         // the horizon cannot produce a visible fragment.
-        if (max(dot(a, view.cam_pos.xyz), dot(b, view.cam_pos.xyz)) < 0.9995) {
+        if (!is_local() && max(dot(a, view.cam_pos.xyz), dot(b, view.cam_pos.xyz)) < 0.9995) {
             o.pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
             return o;
         }
-        c0 = view.view_proj * vec4<f32>(a, 1.0);
-        c1 = view.view_proj * vec4<f32>(b, 1.0);
+        c0 = to_clip(p0);
+        c1 = to_clip(p1);
         o.world = mix(a, b, ends[vi]);
     } else {
         c0 = to_clip(p0);

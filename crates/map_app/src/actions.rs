@@ -343,7 +343,7 @@ impl App {
         let to = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
         let (w, h) = (self.last_flat_rect.width() as f64, self.last_flat_rect.height() as f64);
         let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
-        let zoom = if bw > 1e-9 || bh > 1e-9 { ((w / bw.max(1e-9)).min(h / bh.max(1e-9)) * 0.8).clamp(10.0, 5.0e7) } else { cam.zoom };
+        let zoom = if bw > 1e-9 || bh > 1e-9 { ((w / bw.max(1e-9)).min(h / bh.max(1e-9)) * 0.8).clamp(10.0, map_render::camera::MAX_ZOOM) } else { cam.zoom };
         if smoothly && w > 1.0 {
             self.motion.fly_flat(&self.cam2d, to, zoom, w, self.time);
         } else {

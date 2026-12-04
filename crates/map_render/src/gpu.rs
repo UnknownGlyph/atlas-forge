@@ -22,6 +22,8 @@ pub struct ViewUniform {
     pub light: [f32; 4],
     pub line_color: [[f32; 4]; LINE_CLASSES],
     pub line_width: [[f32; 4]; LINE_CLASSES],
+    /// Globe close up: the local frame's origin, east and north.
+    pub axes: [[f32; 4]; 3],
 }
 
 /// Room for this many classes of lines (`tess::class`).
@@ -52,6 +54,30 @@ impl ViewUniform {
         let l = map_core::projection::sphere_pos(cam.center_lon - 35.0, cam.center_lat + 30.0);
         // (w: the outline's radius, past which the coast bands are cut)
         u.light = [l[0] as f32, l[1] as f32, l[2] as f32, cam.disc_px(w as f64, h as f64) as f32];
+        u
+    }
+
+    /// The flat map close up: geometry relative to `origin` (projected units).
+    pub fn for_2d_local(cam: &Camera2D, origin: [f64; 2], w: f32, h: f32, styles: &[LineStyle]) -> Self {
+        let mut u = Self::for_2d(cam, w, h, styles);
+        u.center[0] = (cam.center[0] - origin[0]) as f32;
+        u.center[1] = (cam.center[1] - origin[1]) as f32;
+        u.viewport[2] = 2.0;
+        u
+    }
+
+    /// The globe close up: gnomonic geometry around `frame`'s origin, drawn
+    /// relative to the eye.
+    pub fn for_globe_local(cam: &GlobeCamera, frame: &crate::local::Frame, lon0: f64, w: f32, h: f32, styles: &[LineStyle]) -> Self {
+        let mut u = Self::for_globe(cam, lon0, w, h, styles);
+        if let crate::local::Frame::Globe { o, e, n } = frame {
+            u.view_proj = cam.view_proj_from_eye(w as f64, h as f64).as_mat4().to_cols_array_2d();
+            let rel = glam::DVec3::from_array(*o) - cam.eye();
+            u.cam_pos = [rel.x as f32, rel.y as f32, rel.z as f32, 0.0];
+            let v = |a: &[f64; 3]| [a[0] as f32, a[1] as f32, a[2] as f32, 0.0];
+            u.axes = [v(o), v(e), v(n)];
+            u.viewport[2] = 3.0;
+        }
         u
     }
 
@@ -86,6 +112,23 @@ pub struct FrameData {
     pub underlays: Vec<crate::underlay::UnderlayFrame>,
     pub geometry_gen: u64,
     pub globe_detail: GlobeDetail,
+    /// A close view's own geometry, drawn instead of the shared one (the
+    /// uniform is then one of the `_local` ones and the overlays are in
+    /// the same local coordinates).
+    pub local: Option<LocalFrameData>,
+}
+
+/// The geometry of a close view ([`crate::local`]) and its generation.
+#[derive(Clone)]
+pub struct LocalFrameData {
+    pub gen: u64,
+    pub geometry: Arc<crate::local::LocalGeometry>,
+}
+
+struct LocalBufs {
+    ocean: DynBuf,
+    fill: DynBuf,
+    lines: DynBuf,
 }
 
 /// A moving globe can sample cached surface layers. The full geometry still
@@ -196,6 +239,9 @@ struct ViewRes {
     graticule: bool,
     draw_overlay: bool,
     moving: bool,
+    /// The close view's buffers, and whether it is drawn now.
+    local: Option<LocalBufs>,
+    local_active: bool,
 }
 
 #[derive(PartialEq)]
@@ -382,8 +428,19 @@ impl MapGpu {
         let moving = self.prepare_motion(device, queue, encoder, f);
         let vr = self.views.entry(f.view_id).or_insert_with(|| ViewRes {
             camera: MapCamera::new(device, &self.bgl, &self.colors, "view uniform"),
-            graticule: f.graticule, draw_overlay: f.draw_overlay, moving,
+            graticule: f.graticule, draw_overlay: f.draw_overlay, moving, local: None, local_active: false,
         });
+        vr.local_active = f.local.is_some();
+        if let Some(l) = &f.local {
+            let bufs = vr.local.get_or_insert_with(|| LocalBufs {
+                ocean: DynBuf::new(device, v, "close view sea"),
+                fill: DynBuf::new(device, v, "close view fill"),
+                lines: DynBuf::new(device, v, "close view lines"),
+            });
+            bufs.ocean.upload(device, queue, l.gen, &l.geometry.ocean, v);
+            bufs.fill.upload(device, queue, l.gen, &l.geometry.fill, v);
+            bufs.lines.upload(device, queue, l.gen, &l.geometry.lines, v);
+        }
         vr.graticule = f.graticule;
         vr.draw_overlay = f.draw_overlay;
         vr.moving = moving;
@@ -450,6 +507,10 @@ impl MapGpu {
 
     pub fn paint(&self, pass: &mut wgpu::RenderPass<'_>, view_id: u32) {
         let Some(vr) = self.views.get(&view_id) else { return };
+        if let Some(local) = vr.local.as_ref().filter(|_| vr.local_active) {
+            self.paint_local(pass, view_id, vr, local);
+            return;
+        }
         let atlas = self.motion_atlas.as_ref().filter(|_| vr.moving);
         let camera = &vr.camera.bind;
         pass.set_bind_group(0, camera, &[]);
@@ -493,6 +554,40 @@ impl MapGpu {
         if vr.draw_overlay && (self.overlay.len > 0 || self.hover_overlay.len > 0) {
             pass.set_bind_group(0, camera, &[]);
             pass.set_pipeline(&self.line_pipe);
+            for buffer in [&self.overlay, &self.hover_overlay].into_iter().filter(|buffer| buffer.len > 0) {
+                pass.set_vertex_buffer(0, buffer.buf.slice(..));
+                pass.draw(0..6, 0..buffer.len);
+            }
+        }
+    }
+}
+
+impl MapGpu {
+    /// A close view: its own sea, land and lines, then the overlays (in the
+    /// same local coordinates). Coast bands and the graticule are left out.
+    fn paint_local(&self, pass: &mut wgpu::RenderPass<'_>, view_id: u32, vr: &ViewRes, local: &LocalBufs) {
+        let camera = &vr.camera.bind;
+        pass.set_bind_group(0, camera, &[]);
+        pass.set_pipeline(&self.fill_pipe);
+        if local.ocean.len > 0 {
+            pass.set_vertex_buffer(0, local.ocean.buf.slice(..));
+            pass.draw(0..local.ocean.len, 0..1);
+        }
+        self.underlay.paint(pass, view_id, false);
+        pass.set_bind_group(0, camera, &[]);
+        pass.set_pipeline(&self.fill_pipe);
+        if local.fill.len > 0 {
+            pass.set_vertex_buffer(0, local.fill.buf.slice(..));
+            pass.draw(0..local.fill.len, 0..1);
+        }
+        self.underlay.paint(pass, view_id, true);
+        pass.set_bind_group(0, camera, &[]);
+        pass.set_pipeline(&self.line_pipe);
+        if local.lines.len > 0 {
+            pass.set_vertex_buffer(0, local.lines.buf.slice(..));
+            pass.draw(0..6, 0..local.lines.len);
+        }
+        if vr.draw_overlay {
             for buffer in [&self.overlay, &self.hover_overlay].into_iter().filter(|buffer| buffer.len > 0) {
                 pass.set_vertex_buffer(0, buffer.buf.slice(..));
                 pass.draw(0..6, 0..buffer.len);

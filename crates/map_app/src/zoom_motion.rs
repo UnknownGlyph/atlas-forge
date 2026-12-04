@@ -225,7 +225,7 @@ impl Motion {
         if let Some(f) = self.flight {
             let (centre, w, done) = f.at(now);
             cam.center = centre;
-            cam.zoom = (width.max(1.0) / w).clamp(10.0, 5.0e7);
+            cam.zoom = (width.max(1.0) / w).clamp(10.0, map_render::camera::MAX_ZOOM);
             if done {
                 self.flight = None;
             }

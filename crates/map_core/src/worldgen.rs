@@ -733,6 +733,14 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
     if spec.roughness > 0.0 {
         crate::testworld::refine_borders(&mut doc, 30.0, 0.25 + spec.roughness * 0.35, spec.seed + 5);
     }
+    // every coast and border is drawn as a smooth curve through its points,
+    // so no straight piece shows at any zoom
+    let ids: Vec<crate::topo::EdgeId> = doc.topo.edges.keys().copied().collect();
+    for id in ids {
+        if let Some(e) = doc.topo.edges.get_mut(&id) {
+            e.smooth = true;
+        }
+    }
     // countries with names and colours
     if has_countries {
         let taken = HashSet::new();
@@ -784,6 +792,8 @@ pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
     for (k, pts) in streams.iter().map(|s| river_line(s, &labels)).enumerate() {
         let id = LineId(doc.topo.alloc());
         doc.rivers.insert(id, LineFeature { name: river_names.get(k).cloned().unwrap_or_default(), pts, route: None, legend: String::new(), show_name: true, hidden: false });
+        // a smooth curve through its points, refined for every zoom
+        let _ = doc.curve_from_points(id, true);
         rep.rivers += 1;
     }
     // the elevation, for hill shading

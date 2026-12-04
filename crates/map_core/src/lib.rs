@@ -42,6 +42,7 @@ pub mod sample;
 pub mod seam;
 pub mod seggrid;
 pub mod shape;
+pub mod smooth;
 pub mod snap;
 pub mod stats;
 pub mod star_chart;

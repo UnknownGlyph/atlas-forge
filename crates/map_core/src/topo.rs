@@ -14,7 +14,7 @@
 
 use crate::geom::{self, LonLat, P2};
 use crate::index::GridIndex;
-use imbl::OrdMap;
+use imbl::{ordmap::DiffItem, OrdMap};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -110,6 +110,16 @@ pub struct Edge {
     pub right: FaceId,
     /// Unwrapped bbox (lon from node `a`), for fast rejection.
     pub bbox: [f64; 4],
+    /// Drawn as a smooth curve through its points ([`crate::smooth`]):
+    /// borders and coasts the program made, rather than lines drawn point
+    /// by point. An edit that cuts it passes this on to the pieces
+    /// ([`Topology::inherit_smooth`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub smooth: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -281,14 +291,104 @@ impl Topology {
     /// Planar outer ring and holes, holes shifted by multiples of 360° to sit
     /// over the outer ring's longitude range.
     pub fn face_planar(&self, f: FaceId) -> (Vec<P2>, Vec<Vec<P2>>) {
+        self.face_planar_with(f, |r| self.ring_coords(r))
+    }
+
+    /// [`Self::face_planar`] as drawn: smooth edges as their curves, sampled
+    /// to `tol` degrees (refined only near `near` when given; see
+    /// [`Self::edge_display`]).
+    pub fn face_planar_display(&self, f: FaceId, tol: f64, near: Option<[f64; 4]>) -> (Vec<P2>, Vec<Vec<P2>>) {
+        self.face_planar_with(f, |r| self.ring_display(r, tol, near))
+    }
+
+    /// The points edge `e` is drawn with, planar and unwrapped from its
+    /// first node: its own, or for a smooth edge the curve through them
+    /// sampled to `tol` degrees, refined only near `near` (an unwrapped
+    /// `[west, south, east, north]` box, any turn of the globe) when given.
+    pub fn edge_display(&self, e: &Edge, tol: f64, near: Option<[f64; 4]>) -> Vec<P2> {
+        let full = geom::unwrap_path(&self.edge_full(e), None);
+        if !e.smooth {
+            return full;
+        }
+        let near = near.map(|b| {
+            let mid = (full[0][0] + full[full.len() - 1][0]) * 0.5;
+            let k = ((mid - (b[0] + b[2]) * 0.5) / 360.0).round() * 360.0;
+            [b[0] + k, b[1], b[2] + k, b[3]]
+        });
+        crate::smooth::spline(&full, tol, near)
+    }
+
+    /// Ring coordinates as drawn ([`Self::edge_display`]), first point not
+    /// repeated at the end.
+    pub fn ring_display(&self, ring: &[ArcRef], tol: f64, near: Option<[f64; 4]>) -> Vec<LonLat> {
+        if !ring.iter().any(|r| self.edges[&r.edge].smooth) {
+            return self.ring_coords(ring);
+        }
+        let mut out = Vec::new();
+        for r in ring {
+            let mut c: Vec<LonLat> = self.edge_display(&self.edges[&r.edge], tol, near).into_iter().map(|p| LonLat::new(geom::wrap_lon(p[0]), p[1])).collect();
+            if r.rev {
+                c.reverse();
+            }
+            c.pop();
+            out.extend(c);
+        }
+        out
+    }
+
+    /// After an edit rebuilt part of the topology: an edge new or changed
+    /// since `before` is smooth when most of its points were points of
+    /// smooth edges there. A smooth coast cut by an edit stays smooth on
+    /// both sides; a line drawn by hand does not become smooth. Points are
+    /// matched within about a decimetre (rebuilding snaps them). `extra`
+    /// are further points to count as smooth (a freehand stroke, a shape
+    /// a model asked to be natural).
+    pub fn inherit_smooth(&mut self, before: &Topology, extra: &[LonLat]) {
+        let key = |p: LonLat| ((p.lon * 1e6).round() as i64, (p.lat * 1e6).round() as i64);
+        let mut was: HashSet<(i64, i64)> = extra.iter().map(|p| key(*p)).collect();
+        let mut changed: Vec<EdgeId> = Vec::new();
+        for d in before.edges.diff(&self.edges) {
+            match d {
+                DiffItem::Remove(_, e) | DiffItem::Update { old: (_, e), .. } if e.smooth => {
+                    was.extend(before.edge_full(e).into_iter().map(key));
+                }
+                _ => {}
+            }
+            if let DiffItem::Add(id, _) | DiffItem::Update { new: (id, _), .. } = d {
+                changed.push(*id);
+            }
+        }
+        if was.is_empty() {
+            return;
+        }
+        let known = |p: LonLat| {
+            let (x, y) = key(p);
+            (-1..=1).any(|dx| (-1..=1).any(|dy| was.contains(&(x + dx, y + dy))))
+        };
+        for id in changed {
+            let e = &self.edges[&id];
+            if e.smooth {
+                continue;
+            }
+            let full = self.edge_full(e);
+            let hits = full.iter().filter(|p| known(**p)).count();
+            if hits * 10 >= full.len() * 6 {
+                if let Some(e) = self.edges.get_mut(&id) {
+                    e.smooth = true;
+                }
+            }
+        }
+    }
+
+    fn face_planar_with(&self, f: FaceId, coords: impl Fn(&[ArcRef]) -> Vec<LonLat>) -> (Vec<P2>, Vec<Vec<P2>>) {
         let face = &self.faces[&f];
-        let outer = if face.outer.is_empty() { vec![] } else { self.ring_planar(&face.outer) };
+        let outer = if face.outer.is_empty() { vec![] } else { geom::ring_to_planar(&coords(&face.outer)) };
         let ob = geom::bbox(&outer);
         let holes = face
             .holes
             .iter()
             .map(|h| {
-                let mut p = geom::unwrap_path(&self.ring_coords(h), None);
+                let mut p = geom::unwrap_path(&coords(h), None);
                 if !outer.is_empty() && !p.is_empty() {
                     let c = (ob[0] + ob[2]) * 0.5;
                     let k = ((c - p[0][0]) / 360.0).round() * 360.0;
@@ -682,8 +782,8 @@ impl Topology {
         let n = NodeId(self.alloc());
         self.nodes.insert(n, Node { pos: npos.normalized() });
         let e2id = EdgeId(self.alloc());
-        self.put_edge(eid, Edge { a: e.a, b: n, pts: before, left: e.left, right: e.right, bbox: [0.0; 4] });
-        self.put_edge(e2id, Edge { a: n, b: e.b, pts: after, left: e.left, right: e.right, bbox: [0.0; 4] });
+        self.put_edge(eid, Edge { a: e.a, b: n, pts: before, left: e.left, right: e.right, bbox: [0.0; 4], smooth: e.smooth });
+        self.put_edge(e2id, Edge { a: n, b: e.b, pts: after, left: e.left, right: e.right, bbox: [0.0; 4], smooth: e.smooth });
         for f in [e.left, e.right] {
             let mut face = self.faces[&f].clone();
             let fix = |ring: &mut Ring| {
@@ -768,7 +868,7 @@ impl Topology {
         self.nodes.insert(node, Node { pos: pts[0] });
         let fid = FaceId(self.alloc());
         let eid = EdgeId(self.alloc());
-        self.put_edge(eid, Edge { a: node, b: node, pts: pts[1..].to_vec(), left: fid, right: container, bbox: [0.0; 4] });
+        self.put_edge(eid, Edge { a: node, b: node, pts: pts[1..].to_vec(), left: fid, right: container, bbox: [0.0; 4], smooth: false });
         let pb = geom::bbox(&planar);
         // adopt enclosed rings of the container
         let mut cont = self.faces[&container].clone();
@@ -867,7 +967,7 @@ impl Topology {
         let p1 = path(i1, i2); // n1 -> n2
         let p2 = path(i2, i1); // n2 -> n1
         let cid = EdgeId(self.alloc());
-        self.put_edge(cid, Edge { a: n1, b: n2, pts: cut[1..m - 1].to_vec(), left: f, right: f, bbox: [0.0; 4] });
+        self.put_edge(cid, Edge { a: n1, b: n2, pts: cut[1..m - 1].to_vec(), left: f, right: f, bbox: [0.0; 4], smooth: false });
         let mut ring_a = p2;
         ring_a.push(ArcRef { edge: cid, rev: false });
         let mut ring_b = p1;

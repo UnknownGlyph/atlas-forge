@@ -27,7 +27,7 @@ impl App {
         let ink = Color32::from_gray(30);
         let paper = Color32::from_rgba_unmultiplied(255, 255, 255, 200);
         let base = pos2(r.left() + 16.0, r.bottom() - 18.0);
-        let label = if len_km >= 1.0 { format!("{len_km:.0} km") } else { format!("{:.0} m", len_km * 1000.0) };
+        let label = if len_km >= 1.0 { format!("{len_km:.0} km") } else if len_km >= 1e-3 { format!("{:.0} m", len_km * 1000.0) } else { format!("{:.0} cm", len_km * 1e5) };
         let font = FontId::proportional(11.0);
         let left = painter.layout_no_wrap("0".into(), font.clone(), ink);
         let right = painter.layout_no_wrap(label, font, ink);

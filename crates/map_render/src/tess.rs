@@ -19,6 +19,11 @@ use std::time::Instant;
 /// follow the curvature of projections and of the sphere.
 pub const MAX_EDGE_DEG: f64 = 2.0;
 
+/// How closely the shared geometry follows smooth borders and coasts
+/// (degrees, about 5 m): finer than a pixel at every zoom the shared
+/// geometry is drawn at; closer views get their own ([`crate::local`]).
+pub const SMOOTH_TOL_DEG: f64 = 5e-5;
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable, PartialEq)]
 pub struct FillVertex {
@@ -56,7 +61,7 @@ pub mod class {
 
 /// Triangulate one face into a triangle soup of relative lon/lat positions.
 pub fn tessellate_face(topo: &Topology, f: FaceId, lon0: f64) -> Vec<[f32; 2]> {
-    let (outer, holes) = topo.face_planar(f);
+    let (outer, holes) = topo.face_planar_display(f, SMOOTH_TOL_DEG, None);
     if outer.len() < 3 {
         return vec![];
     }
@@ -203,7 +208,7 @@ pub fn graticule(step: f64) -> Vec<LineInstance> {
     out
 }
 
-fn edge_class(doc: &Document, left: FaceId, right: FaceId) -> Option<u32> {
+pub(crate) fn edge_class(doc: &Document, left: FaceId, right: FaceId) -> Option<u32> {
     let kind = |f: FaceId| doc.topo.faces[&f].kind;
     match (kind(left), kind(right)) {
         (FaceKind::Land, FaceKind::Land) => {
@@ -350,8 +355,7 @@ pub fn rgba(c: [u8; 4]) -> [f32; 4] {
 }
 
 fn edge_instances(doc: &Document, e: &Edge, cls: u32, lon0: f64, out: &mut Vec<LineInstance>) {
-    let full = doc.topo.edge_full(e);
-    let mut un = geom::unwrap_path(&full, None);
+    let mut un = doc.topo.edge_display(e, SMOOTH_TOL_DEG, None);
     for p in &mut un {
         p[0] -= lon0;
     }
@@ -595,6 +599,11 @@ impl SceneCache {
     pub fn chunks(&self) -> &Arc<GeometryChunks> {
         &self.chunks
     }
+    /// The colour slot of a face, if it is drawn.
+    pub fn slot_of(&self, f: FaceId) -> Option<u32> {
+        self.slots.get(&f).copied()
+    }
+
     pub fn face_of_slot(&self, slot: u32) -> Option<FaceId> {
         self.slots.iter().find(|(_, s)| **s == slot).map(|(f, _)| *f)
     }
@@ -629,6 +638,21 @@ pub fn build_lines(doc: &Document, lon0: f64) -> Vec<LineInstance> {
     out
 }
 
+/// The edges with one side in `faces` and the other not.
+pub fn bounding_edges(doc: &Document, faces: &HashSet<FaceId>) -> BTreeSet<EdgeId> {
+    let mut out = BTreeSet::new();
+    for f in faces {
+        let Some(face) = doc.topo.faces.get(f) else { continue };
+        for r in std::iter::once(&face.outer).chain(face.holes.iter()).flatten() {
+            let e = &doc.topo.edges[&r.edge];
+            if faces.contains(&e.left) != faces.contains(&e.right) {
+                out.insert(r.edge);
+            }
+        }
+    }
+    out
+}
+
 /// Line instances for the given edges (e.g. another layer's boundaries).
 pub fn edge_lines(doc: &Document, edges: &[map_core::topo::EdgeId], lon0: f64, cls: u32) -> Vec<LineInstance> {
     let mut out = Vec::new();
@@ -643,6 +667,17 @@ pub fn edge_lines(doc: &Document, edges: &[map_core::topo::EdgeId], lon0: f64, c
 /// Outline polylines (relative lon) for a set of faces, e.g. the selection.
 pub fn outline_lines(doc: &Document, faces: &HashSet<FaceId>, lon0: f64, cls: u32) -> Vec<LineInstance> {
     let mut out = Vec::new();
+    // smooth borders: the edges around the set, drawn as their curves
+    let around = bounding_edges(doc, faces);
+    if around.iter().any(|id| doc.topo.edges[id].smooth) {
+        for id in around {
+            let e = &doc.topo.edges[&id];
+            if !doc.topo.on_pole(e) {
+                edge_instances(doc, e, cls, lon0, &mut out);
+            }
+        }
+        return out;
+    }
     for poly in doc.dissolve_faces(faces) {
         for ring in std::iter::once(&poly.outer).chain(poly.holes.iter()) {
             let mut r: Vec<P2> = ring.iter().map(|p| [p[0] - lon0, p[1]]).collect();

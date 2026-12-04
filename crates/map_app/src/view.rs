@@ -635,9 +635,12 @@ impl App {
         let styles = self.line_styles(ppp, self.map_detail(&vg));
         let mut c = self.cam2d;
         c.zoom *= ppp as f64;
-        let uniform = match kind {
-            ViewKind::Flat => ViewUniform::for_2d(&c, w, h, &styles),
-            ViewKind::Globe => ViewUniform::for_globe(&self.globe, self.scene.lon0(), w, h, &styles),
+        // close up, the part of the map around the view, built on the CPU
+        let close = self.close_frame(kind, &c, w, h, &styles);
+        let uniform = match (&close, kind) {
+            (Some(close), _) => close.uniform,
+            (None, ViewKind::Flat) => ViewUniform::for_2d(&c, w, h, &styles),
+            (None, ViewKind::Globe) => ViewUniform::for_globe(&self.globe, self.scene.lon0(), w, h, &styles),
         };
         let dark = ui.visuals().dark_mode;
         let patch = glass.filter(|panel| panel.intersects(rect)).map(|panel| map_render::gpu::GlassPatch {
@@ -656,14 +659,15 @@ impl App {
             uniform,
             geometry: self.scene.chunks().clone(),
             colors: (self.scene.color_gen, self.scene.colors.clone()),
-            overlay: self.overlay.clone(),
-            hover_overlay: self.hover_overlay.clone(),
+            overlay: close.as_ref().map_or_else(|| self.overlay.clone(), |close| close.overlay.clone()),
+            hover_overlay: close.as_ref().map_or_else(|| self.hover_overlay.clone(), |close| close.hover.clone()),
             glow: self.glow.clone(),
             graticule: self.graticule && vg.paper.is_none(),
             draw_overlay: !light_overlays,
             underlays: self.underlay_frames(kind, &c, &self.globe, w, h),
             geometry_gen: self.scene.geometry_gen,
             globe_detail,
+            local: close.map(|close| close.local),
         };
         let painter = ui.painter_at(rect);
         if !self.paint_studio_canvas(&painter, rect, vg.paper_rect()) {

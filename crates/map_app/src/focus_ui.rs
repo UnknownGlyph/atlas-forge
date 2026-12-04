@@ -171,7 +171,7 @@ impl App {
         let (bw, bh) = (b[2] - b[0], b[3] - b[1]);
         if bw > 1e-9 && bh > 1e-9 && vw > 1.0 && vh > 1.0 {
             cam.center = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
-            cam.zoom = ((vw / bw).min(vh / bh) * 0.9).clamp(10.0, 5.0e7);
+            cam.zoom = ((vw / bw).min(vh / bh) * 0.9).clamp(10.0, map_render::camera::MAX_ZOOM);
         }
         let c = f.center();
         self.globe.center_lon = c.lon;

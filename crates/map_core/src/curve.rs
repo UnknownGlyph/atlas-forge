@@ -184,6 +184,37 @@ impl Curve {
         out
     }
 
+    /// The curve as continuous (unwrapped) points, every curved segment
+    /// followed to `tol` degrees, but only the segments whose control
+    /// points come near `near` (an unwrapped `[west, south, east, north]`
+    /// box, at any turn of the globe); the others are left straight. For a
+    /// close view, where the stored points are too coarse.
+    pub fn flatten_near(&self, tol: f64, near: [f64; 4]) -> Vec<[f64; 2]> {
+        let Some(first) = self.nodes.first() else { return vec![] };
+        let mut out = vec![[first.at.lon, first.at.lat]];
+        for i in 0..self.segments() {
+            let mut c = self.cubic(i);
+            // continue from where the previous segment ended
+            let last = out[out.len() - 1];
+            let k = ((last[0] - c[0][0]) / 360.0).round() * 360.0;
+            for p in &mut c {
+                p[0] += k;
+            }
+            let (w, e) = (c.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min), c.iter().map(|p| p[0]).fold(f64::NEG_INFINITY, f64::max));
+            let (s, n) = (c.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min), c.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max));
+            let seen = n >= near[1] && s <= near[3] && [-360.0, 0.0, 360.0].iter().any(|t| e + t >= near[0] && w + t <= near[2]);
+            if self.is_straight(i) || !seen {
+                out.push(c[3]);
+            } else {
+                flatten_cubic(&c, tol, 0, &mut out);
+            }
+        }
+        if self.closed && out.len() > 1 {
+            out.pop();
+        }
+        out
+    }
+
     /// The point at parameter `t` (0 to 1) of segment `i`.
     pub fn point(&self, i: usize, t: f64) -> LonLat {
         let (l, _) = split(&self.cubic(i), t);

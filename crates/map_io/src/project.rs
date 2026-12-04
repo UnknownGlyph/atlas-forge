@@ -54,7 +54,9 @@ fn content_version(doc: &Document) -> u32 {
     use map_core::{area::Pattern, styles::Look};
 
     let chart = doc.star_chart.as_deref();
-    if doc.symbols.values().any(|symbol| symbol.pixels.is_some()) {
+    if doc.topo.edges.values().any(|edge| edge.smooth) {
+        12
+    } else if doc.symbols.values().any(|symbol| symbol.pixels.is_some()) {
         11
     } else if chart.is_some_and(|s| s.requires_orbital_elements_format()) {
         10

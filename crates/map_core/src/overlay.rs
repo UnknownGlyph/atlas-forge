@@ -516,10 +516,17 @@ pub fn apply(doc: &Document, ring: &[LonLat], intent: DrawIntent) -> Result<(Doc
 /// lake, another country's enclave, land handled apart). The outer ring
 /// may go around a pole; a hole may not.
 pub fn apply_with_holes(doc: &Document, ring: &[LonLat], holes: &[Vec<LonLat>], intent: DrawIntent) -> Result<(Document, OverlayReport), String> {
+    apply_smooth(doc, ring, holes, intent, &[])
+}
+
+/// [`apply_with_holes`] where the new boundary made of `smooth` points
+/// (some or all of the ring's: a freehand stroke, a shape asked to be
+/// natural) is drawn as a smooth curve ([`crate::smooth`]).
+pub fn apply_smooth(doc: &Document, ring: &[LonLat], holes: &[Vec<LonLat>], intent: DrawIntent, smooth: &[LonLat]) -> Result<(Document, OverlayReport), String> {
     let t0 = Instant::now();
     let prep = prepare_with_holes(ring, holes)?;
     let mut rep = OverlayReport { faces_before: doc.topo.faces.len() - 1, ..Default::default() };
-    let result = match apply_local(doc, &prep, intent, &mut rep) {
+    let mut result = match apply_local(doc, &prep, intent, &mut rep) {
         Ok(d) => {
             rep.local = true;
             d
@@ -530,6 +537,8 @@ pub fn apply_with_holes(doc: &Document, ring: &[LonLat], holes: &[Vec<LonLat>], 
             apply_whole(doc, &prep, intent, &mut rep)?
         }
     };
+    // the rebuilt pieces of smooth coasts and borders stay smooth
+    result.topo.inherit_smooth(&doc.topo, smooth);
     rep.faces_after = result.topo.faces.len() - 1;
     rep.ms = t0.elapsed().as_secs_f64() * 1e3;
     Ok((result, rep))
@@ -540,7 +549,8 @@ pub fn apply_whole_world(doc: &Document, ring: &[LonLat], intent: DrawIntent) ->
     let t0 = Instant::now();
     let prep = prepare(ring)?;
     let mut rep = OverlayReport { faces_before: doc.topo.faces.len() - 1, ..Default::default() };
-    let d = apply_whole(doc, &prep, intent, &mut rep)?;
+    let mut d = apply_whole(doc, &prep, intent, &mut rep)?;
+    d.topo.inherit_smooth(&doc.topo, &[]);
     rep.faces_after = d.topo.faces.len() - 1;
     rep.ms = t0.elapsed().as_secs_f64() * 1e3;
     Ok((d, rep))

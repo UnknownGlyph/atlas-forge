@@ -9,6 +9,7 @@ edition.workspace = true
 map_core.workspace = true
 bytemuck.workspace = true
 earcutr.workspace = true
+geo = "0.33"
 glam.workspace = true
 imbl.workspace = true
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }

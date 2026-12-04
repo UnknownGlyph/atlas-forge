@@ -7,5 +7,6 @@
 
 pub mod camera;
 pub mod gpu;
+pub mod local;
 pub mod tess;
 pub mod underlay;

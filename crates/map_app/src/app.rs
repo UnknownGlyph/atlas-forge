@@ -69,9 +69,9 @@ struct Selection {
 }
 
 #[derive(Default)]
-struct Highlight {
+pub(crate) struct Highlight {
     selection: Selection,
-    faces: HashSet<FaceId>,
+    pub(crate) faces: HashSet<FaceId>,
 }
 
 impl Highlight {
@@ -136,8 +136,12 @@ pub struct App {
     fixed_src: Option<Document>,
     pub overlay: (u64, Arc<Vec<LineInstance>>),
     pub hover_overlay: (u64, Arc<Vec<LineInstance>>),
-    hover_key: Option<(FaceId, u64)>,
-    highlight: Highlight,
+    /// The close views of the flat map and the globe (`close_view`), and
+    /// the generations of their geometry (apart from the shared ones').
+    pub(crate) close: [Option<crate::close_view::CloseView>; 2],
+    pub(crate) close_gen: u64,
+    pub(crate) hover_key: Option<(FaceId, u64)>,
+    pub(crate) highlight: Highlight,
     /// The coast bands, and the line generation they were made from.
     pub glow: (u64, Arc<Vec<LineInstance>>),
     glow_src: Option<(u64, bool)>,
@@ -444,6 +448,8 @@ impl App {
             fixed_src: None,
             overlay: (0, Arc::new(vec![])),
             hover_overlay: (0, Arc::new(vec![])),
+            close: [None, None],
+            close_gen: 1 << 62,
             hover_key: None,
             highlight: Highlight::default(),
             glow: (0, Arc::new(vec![])),

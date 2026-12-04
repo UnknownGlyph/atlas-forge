@@ -113,7 +113,10 @@ fn interface_film() {
     let mut frame = eframe::Frame::_new_kittest();
     let world = std::env::var_os("ATLAS_BENCH_WORLD").map(PathBuf::from);
     let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), world.clone());
-    if world.is_none() {
+    if let Some(seed) = std::env::var("ATLAS_FILM_WIZARD").ok().and_then(|s| s.parse().ok()) {
+        // a world from the new-world wizard (smooth borders and rivers)
+        app.doc = map_core::worldgen::generate(&map_core::worldgen::WorldSpec { seed, countries: 24, rivers: 12, ..Default::default() }).expect("a world").0;
+    } else if world.is_none() {
         let spec = if std::env::var_os("ATLAS_FILM_FINE").is_some() { map_core::testworld::TestWorldSpec::detailed() } else { Default::default() };
         app.doc = map_core::testworld::history_world(&spec).0;
     }
@@ -141,7 +144,8 @@ fn interface_film() {
     }
     // (the globe's rectangle is the whole canvas)
     // places to look at instead of a zoom: longitude, latitude and the zoom
-    // against the whole map, each left to settle
+    // against the whole map (on the globe, the height above it in km), each
+    // left to settle
     if let Ok(stations) = std::env::var("ATLAS_FILM_STATIONS") {
         // (the project's opening view may show a part of the map)
         let mut whole = app.cam2d;
@@ -150,6 +154,9 @@ fn interface_film() {
             let v: Vec<f64> = station.split(',').map(|x| x.trim().parse().expect("lon,lat,scale")).collect();
             app.cam2d.zoom = whole.zoom * v[2];
             app.cam2d.centre_on(map_core::LonLat::new(v[0], v[1]));
+            app.globe.center_lon = v[0];
+            app.globe.center_lat = v[1];
+            app.globe.dist = 1.0 + v[2] / app.doc.radius();
             app.nav_touched = true;
             for k in 0..45 {
                 let name = format!("station-{i:02}");

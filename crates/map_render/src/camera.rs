@@ -5,6 +5,11 @@ use glam::{DMat4, DVec3, DVec4};
 use map_core::geom::{self, LonLat};
 use map_core::projection::{self, Projection};
 
+/// The flat map's closest zoom (pixels per projected unit, about a radian):
+/// on the Earth about 3 cm to a pixel. Close views are drawn from their own
+/// 64-bit geometry ([`crate::local`]), so nothing jitters there.
+pub const MAX_ZOOM: f64 = 2.0e8;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera2D {
     pub proj: Projection,
@@ -53,7 +58,7 @@ impl Camera2D {
     /// Zoom by `factor` keeping the point under the cursor fixed.
     pub fn zoom_at(&mut self, d: [f64; 2], factor: f64) {
         let before = self.screen_to_proj(d);
-        self.zoom = (self.zoom * factor).clamp(10.0, 5.0e7);
+        self.zoom = (self.zoom * factor).clamp(10.0, MAX_ZOOM);
         let after = self.screen_to_proj(d);
         self.center[0] += before[0] - after[0];
         self.center[1] += before[1] - after[1];
@@ -94,6 +99,10 @@ fn perspective_rh(fov_y: f64, aspect: f64, near: f64, far: f64) -> DMat4 {
         DVec4::new(0.0, 0.0, r * near, 0.0),
     )
 }
+
+/// The globe camera's lowest height above the ground, in planet radii
+/// (on the Earth, about 0.6 m: close enough for a street).
+pub const MIN_HEIGHT: f64 = 1e-7;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GlobeCamera {
@@ -148,7 +157,22 @@ impl GlobeCamera {
     pub fn view_proj(&self, w: f64, h: f64) -> DMat4 {
         let (l, p) = (self.center_lon.to_radians(), self.center_lat.to_radians());
         let up = DVec3::new(-p.sin() * l.sin(), p.cos(), -p.sin() * l.cos());
-        perspective_rh(self.fov_for(w, h), (w / h).max(1e-3), 0.01, 100.0) * look_at_rh(self.eye(), DVec3::ZERO, up)
+        perspective_rh(self.fov_for(w, h), (w / h).max(1e-3), self.near(), 100.0) * look_at_rh(self.eye(), DVec3::ZERO, up)
+    }
+
+    /// [`Self::view_proj`] for positions given relative to the eye (a close
+    /// view, where positions on the unit sphere would lose their last
+    /// digits).
+    pub fn view_proj_from_eye(&self, w: f64, h: f64) -> DMat4 {
+        let (l, p) = (self.center_lon.to_radians(), self.center_lat.to_radians());
+        let up = DVec3::new(-p.sin() * l.sin(), p.cos(), -p.sin() * l.cos());
+        perspective_rh(self.fov_for(w, h), (w / h).max(1e-3), self.near(), 100.0) * look_at_rh(DVec3::ZERO, -self.eye(), up)
+    }
+
+    /// The near plane: half the height above the ground, so a camera a
+    /// metre up still sees the ground.
+    fn near(&self) -> f64 {
+        ((self.dist - 1.0) * 0.5).clamp(1e-10, 0.01)
     }
 
     pub fn projection(&self, w: f64, h: f64) -> GlobeProjection {
@@ -173,7 +197,7 @@ impl GlobeCamera {
     }
 
     pub fn zoom(&mut self, factor: f64) {
-        self.dist = (1.0 + (self.dist - 1.0) / factor).clamp(1.02, 12.0);
+        self.dist = (1.0 + (self.dist - 1.0) / factor).clamp(1.0 + MIN_HEIGHT, 12.0);
     }
 
     /// Zoom by `factor` with the surface point under the screen offset `d`
