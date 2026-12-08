@@ -677,6 +677,9 @@ impl App {
                         self.edit("城市归属", |d| d.record_parent(sel, here));
                     }
                 }
+                if self.doc.paper.is_none() && ui.button(crate::i18n::tr("新建街区画板")).on_hover_text(crate::i18n::tr("新建一张关联到这座城市的地理画板：城市周围 3 km 内的陆地、湖泊、河流与街区复制过去，用墨卡托投影，在那里可以画到米级、生成更密的街区")).clicked() {
+                    self.new_street_board(sel, p, &ent.name);
+                }
             }
         }
         self.lifespan_panel(ui, sel);

@@ -262,6 +262,19 @@ impl Rig {
         }
     }
 
+    /// A picture of the next frame, as `name`.png in the output folder.
+    fn snap(&mut self, name: &str) {
+        let input = egui::RawInput { screen_rect: Some(self.rect), time: Some(f64::from(self.tick) / 60.0), max_texture_side: Some(8192), ..Default::default() };
+        self.tick += 1;
+        let app = &mut self.app;
+        let frame = &mut self.frame;
+        let output = self.ctx.run_ui(input, |ui| app.ui(ui, &mut *frame));
+        if let Some(mut picture) = self.screen.frame(&self.ctx, output, true) {
+            self.paint_hand(&mut picture);
+            picture.save(self.out.join(format!("{name}.png"))).expect("the picture");
+        }
+    }
+
     /// The pointer and the rings of recent clicks, drawn into a picture.
     fn paint_hand(&mut self, picture: &mut image::RgbaImage) {
         let tick = self.tick;
@@ -964,6 +977,133 @@ fn interface_tour() {
     rig.end();
     rig.app.star_map.open = false;
     println!("the tour is in {}", out.display());
+    rig.app.on_exit();
+    crate::shutdown::finish();
+}
+
+/// The city tool driven by hand: a street board made for a city, a street
+/// and a building drawn there with the pointer (snapped to metres and right
+/// angles), and a town filled into an outline from a preview; checks what
+/// was made and writes pictures of it.
+///   ATLAS_FILM_OUT=<folder> cargo test --release -p map_app --bin atlas -- --ignored city_tool_by_hand --nocapture
+#[test]
+#[ignore = "manual: needs a graphics device, writes pictures of the city tool"]
+fn city_tool_by_hand() {
+    use crate::urban_ui::UrbanMode;
+    use crate::view::Tool;
+    use map_core::urban::{Plane, UrbanRef};
+    use map_core::LonLat;
+    let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
+    std::fs::create_dir_all(&out).expect("the folder");
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs_file = dir.path().join("prefs.json");
+    let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ui_scale: POINTS, ..Default::default() };
+    map_io::prefs::save(&prefs_file, &prefs).expect("preferences");
+    unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
+    app.layout = Layout::Flat;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(0.5);
+    // an island with a city, at 45° north
+    let at = LonLat::new(10.0, 45.0);
+    let mut doc = map_core::Document::new("城市测试", 6371.0);
+    let island = [LonLat::new(9.0, 44.3), LonLat::new(11.0, 44.3), LonLat::new(11.0, 45.7), LonLat::new(9.0, 45.7)];
+    doc = map_core::overlay::apply(&doc, &island, map_core::overlay::DrawIntent::AddLand).expect("land").0;
+    let city = doc.add_city(at, "甲城");
+    rig.load(doc);
+    rig.app.new_street_board(city, at, "甲城");
+    rig.idle(0.5);
+    let book = rig.app.doc.book.clone().expect("a book");
+    assert_ne!(book.current, map_core::world_book::ROOT, "on the street board");
+    assert!(book.links.values().any(|l| l.child && l.from == map_core::world_book::Node::Entity(map_core::world_book::ROOT, city.0)), "linked under the city");
+    assert_eq!(rig.app.tool, Tool::Urban);
+    let r = rig.app.doc.radius();
+    let pl = Plane::new(at, r);
+    let ll = |x: f64, y: f64| pl.to_ll([x, y]);
+    // 400 m across
+    let (a, b) = (ll(-200.0, -120.0), ll(200.0, 120.0));
+    rig.view(a.lon, a.lat, b.lon, b.lat, false);
+    rig.idle(0.3);
+    rig.snap("city-00-board");
+
+    // a street of three points, finished with a double click
+    rig.app.urban.mode = UrbanMode::Street;
+    rig.step(vec![]);
+    let pts = [ll(-150.0, -40.3), ll(20.4, -39.6), ll(21.0, 80.2)];
+    rig.click(rig.at(pts[0]), 0.3);
+    rig.click(rig.at(pts[1]), 0.3);
+    rig.double_click(rig.at(pts[2]), 0.3);
+    let streets: Vec<_> = rig.app.doc.urban().streets.values().cloned().collect();
+    assert_eq!(streets.len(), 1, "one street");
+    let m: Vec<[f64; 2]> = streets[0].pts.iter().map(|p| pl.to_m(*p)).collect();
+    println!("street points (m): {m:?}");
+    assert!(m.len() >= 3);
+    for w in m.windows(2).take(2) {
+        let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        assert!((len - len.round()).abs() < 0.01, "whole metres: {len}");
+    }
+    // the second side square to the first
+    let (u, v) = ([m[1][0] - m[0][0], m[1][1] - m[0][1]], [m[2][0] - m[1][0], m[2][1] - m[1][1]]);
+    let cos = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1]));
+    assert!(cos.abs() < 1e-3, "a right angle: {cos}");
+
+    // a building from three clicks beside the street
+    rig.app.urban.mode = UrbanMode::Building;
+    rig.app.urban.rect = true;
+    rig.step(vec![]);
+    for q in [ll(-120.0, -20.0), ll(-90.0, -20.0), ll(-90.0, 2.0)] {
+        rig.click(rig.at(q), 0.3);
+    }
+    let houses: Vec<_> = rig.app.doc.urban().buildings.values().cloned().collect();
+    assert_eq!(houses.len(), 1, "one building");
+    let h: Vec<[f64; 2]> = houses[0].ring.iter().map(|p| pl.to_m(*p)).collect();
+    let area = map_core::geom::signed_area(&h).abs();
+    println!("building (m): {h:?}, {area:.1} m²");
+    assert_eq!(h.len(), 4);
+    assert!((area - 30.0 * 22.0).abs() < 25.0, "{area}");
+    rig.snap("city-01-street-and-building");
+
+    // a town filled into an outline, previewed, then applied
+    rig.app.urban.mode = UrbanMode::Fill;
+    rig.step(vec![]);
+    let outline = [ll(-180.0, 10.0), ll(-20.0, 15.0), ll(-10.0, 110.0), ll(-170.0, 105.0)];
+    for q in outline {
+        rig.click(rig.at(q), 0.3);
+    }
+    rig.click(rig.at(outline[0]), 0.3);
+    assert!(rig.app.urban.preview.is_some(), "a preview");
+    rig.snap("city-02-preview");
+    rig.app.apply_preview();
+    rig.idle(0.3);
+    let plan = rig.app.doc.urban().clone();
+    println!("after the fill: {} streets, {} plots, {} buildings", plan.streets.len(), plan.plots.len(), plan.buildings.len());
+    assert!(plan.buildings.len() > 20, "the town's houses");
+    // the grid follows the street drawn by hand
+    assert!(plan.streets.len() > 2);
+    rig.snap("city-03-town");
+
+    // pick the building by hand and remove it
+    rig.app.urban.mode = UrbanMode::Select;
+    rig.step(vec![]);
+    let first = houses[0].ring.iter().fold([0.0, 0.0], |s, p| {
+        let q = pl.to_m(*p);
+        [s[0] + q[0] / 4.0, s[1] + q[1] / 4.0]
+    });
+    rig.click(rig.at(pl.to_ll(first)), 0.3);
+    assert!(matches!(rig.app.urban.selected, Some(UrbanRef::Building(_))), "{:?}", rig.app.urban.selected);
+    rig.snap("city-04-selected");
+    let n = rig.app.doc.urban().buildings.len();
+    rig.app.delete_urban();
+    assert_eq!(rig.app.doc.urban().buildings.len(), n - 1);
+    // closer in: a metre or so to a pixel
+    let (a, b) = (ll(-60.0, -35.0), ll(60.0, 35.0));
+    rig.view(a.lon, a.lat, b.lon, b.lat, false);
+    rig.idle(0.3);
+    rig.snap("city-05-close");
+    println!("pictures in {}", out.display());
     rig.app.on_exit();
     crate::shutdown::finish();
 }

@@ -43,6 +43,11 @@ pub struct BgEdit {
 }
 
 impl App {
+    /// The draft is a closed outline (else an open line).
+    pub(crate) fn draft_closes(&self) -> bool {
+        matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch) || (self.tool == Tool::Urban && self.urban.mode.closed())
+    }
+
     fn is_snapped(&self, i: usize) -> bool {
         self.draft_snap.get(i).copied().unwrap_or(false)
     }
@@ -55,10 +60,10 @@ impl App {
     /// added down to about 4 screen pixels; traced/snapped runs stay.
     pub fn styled_draft(&mut self, vg: &ViewGeom) -> Option<Vec<LonLat>> {
         use map_core::shape::LineStyle;
-        if self.line_style == LineStyle::Plain || self.draft.len() < 2 {
+        if self.line_style == LineStyle::Plain || self.draft.len() < 2 || self.tool == Tool::Urban {
             return None;
         }
-        let closed = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch) && self.draft.len() >= 3;
+        let closed = self.draft_closes() && self.draft.len() >= 3;
         let min_len = vg.deg_per_px(vg.rect.center(), 4.0);
         self.sync_snaps();
         // rivers have no area to keep
@@ -97,6 +102,10 @@ impl App {
     /// route instead snaps to its own kind's line ends and lines (routes
     /// also to cities), never to borders, and is never traced.
     fn snap(&self, p: LonLat, tol: f64) -> (LonLat, bool) {
+        if self.tool == Tool::Urban {
+            // (the city tool snaps to its own plan: `urban_point`)
+            return (p, false);
+        }
         if self.tool == Tool::River {
             return (self.doc.line_snap(p, tol, self.route_mode).map_or(p, |s| s.0), false);
         }
@@ -124,6 +133,12 @@ impl App {
     /// traced along the boundary from the previous point when possible.
     fn add_draft_point(&mut self, vg: &ViewGeom, screen: Pos2, p: LonLat, shift: bool, ctrl: bool) {
         self.last_draft_view = Some(*vg);
+        if self.tool == Tool::Urban {
+            let q = self.urban_point(vg, p, ctrl, shift);
+            self.draft.push(q);
+            self.draft_snap.push(false);
+            return;
+        }
         let tol = vg.deg_per_px(screen, GRAB_PX);
         let (mut q, mut snapped) = if ctrl { (p, false) } else { self.snap(p, tol) };
         // Shift: 15° steps from the previous point, on screen
@@ -243,7 +258,7 @@ impl App {
         } else if resp.triple_clicked() {
             // the third click of a real triple-click, after the double finished
         } else if resp.clicked() {
-            let closes = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch) && self.draft.len() >= 3 && vg.to_screen(self.draft[0]).is_some_and(|f| f.distance(pos) < 10.0);
+            let closes = self.draft_closes() && self.draft.len() >= 3 && vg.to_screen(self.draft[0]).is_some_and(|f| f.distance(pos) < 10.0);
             if closes {
                 self.finish_draft();
                 return;
@@ -256,6 +271,11 @@ impl App {
                 }
             }
             self.add_draft_point(vg, pos, p, shift, ctrl);
+            // a footprint from three clicks is done at the third
+            if self.tool == Tool::Urban && self.urban.mode == crate::urban_ui::UrbanMode::Building && self.urban.rect && self.draft.len() == 3 {
+                self.finish_draft();
+                return;
+            }
             // a split or redraw line ends on a boundary
             if self.tool.ends_on_boundary() && self.draft.len() >= 2 && self.is_snapped(self.draft.len() - 1) {
                 self.finish_draft();
@@ -288,7 +308,7 @@ impl App {
             self.draft[last] = q;
             self.draft_snap[last] = true;
         }
-        let closes = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch) && self.draft.len() >= 4 && vg.to_screen(self.draft[0]).is_some_and(|f| f.distance(end) < 12.0);
+        let closes = self.draft_closes() && self.draft.len() >= 4 && vg.to_screen(self.draft[0]).is_some_and(|f| f.distance(end) < 12.0);
         if closes {
             self.pop_draft();
             self.finish_draft();
@@ -306,6 +326,26 @@ impl App {
     /// stays one handle for the vertex tool.
     fn drafted(&mut self) -> Vec<LonLat> {
         self.last_draft_view.and_then(|vg| self.styled_draft(&vg)).unwrap_or_else(|| self.draft.clone())
+    }
+
+    /// Whether the shape being drawn is kept as a curve: drawn farther out
+    /// than the metre scale, with curves on. Its placed points are then
+    /// the curve's points (not sampled along the screen).
+    pub(crate) fn curvy(&self) -> bool {
+        self.last_draft_view.is_some_and(|vg| self.curvy_at(&vg))
+    }
+
+    pub(crate) fn curvy_at(&self, vg: &ViewGeom) -> bool {
+        self.auto_curves && self.tool != Tool::Urban && vg.metres_per_px(self.doc.radius()) >= crate::close_view::CLOSE_M_PER_PX
+    }
+
+    /// The points to store: as placed for a curve, else sampled along the screen.
+    fn shape_points(&mut self, closed: bool) -> Vec<LonLat> {
+        if self.curvy() {
+            self.drafted()
+        } else {
+            self.densified(closed)
+        }
     }
 
     fn densified(&mut self, closed: bool) -> Vec<LonLat> {
@@ -388,7 +428,9 @@ impl App {
                 };
                 let label = if province.is_some() { "绘制下级地区" }
                     else if kind == FaceKind::Land { "绘制陆地" } else { "绘制湖泊" };
-                let pts = self.densified(true);
+                let curvy = self.curvy();
+                let pts = self.shape_points(true);
+                let smooth: Vec<LonLat> = if curvy { pts.clone() } else { vec![] };
                 let new_country = (kind == FaceKind::Land && self.draw_mode == DrawMode::NewCountry).then(|| self.new_country_name());
                 // fast path: a closed shape inside open water, or a lake inside
                 // one land face, keeps every existing face id
@@ -398,6 +440,9 @@ impl App {
                     let mut d = self.doc.clone();
                     let created = new_country.as_ref().map(|n| d.add_entity(map_core::EntityKind::Country, n));
                     if let Ok(f) = d.add_ring_face(&pts, kind) {
+                        if curvy {
+                            d.topo.inherit_smooth(&self.doc.topo, &smooth);
+                        }
                         let ok = match (created, intent) {
                             (Some(x), _) => d.assign(f, Some(x)).is_ok(),
                             (None, DrawIntent::Expand(x) | DrawIntent::Take(x)) if kind == FaceKind::Land => d.assign(f, Some(x)).is_ok(),
@@ -433,22 +478,37 @@ impl App {
                 } else {
                     (intent, None)
                 };
-                let handle = crate::perf_ui::spawn("构建绘制区域", move || map_core::overlay::apply(&doc, &pts, intent));
+                let handle = crate::perf_ui::spawn("构建绘制区域", move || map_core::overlay::apply_smooth(&doc, &pts, &[], intent, &smooth));
                 self.bg_edit = Some(BgEdit { label, generation: self.history.generation(),
                     year: self.doc.year, layer: self.doc.active_layer, started: Instant::now(),
                     pts: self.draft.clone(), created, handle });
                 self.clear_draft();
                 self.set_status(crate::trf!("{label}：正在计算…"), false);
             }
+            Tool::Urban => {
+                let pts = self.draft.clone();
+                self.clear_draft();
+                self.finish_urban(pts);
+            }
             Tool::Split => {
-                let pts = self.densified(false);
+                let curvy = self.curvy();
+                let pts = self.shape_points(false);
                 self.clear_draft();
                 if pts.len() >= 2 {
-                    self.edit("切分", |d| d.split_face(&pts));
+                    self.edit("切分", |d| {
+                        let before = d.topo.clone();
+                        let r = d.split_face(&pts)?;
+                        if curvy {
+                            d.topo.inherit_smooth(&before, &pts);
+                        }
+                        Ok(r)
+                    });
                 }
             }
             Tool::Redraw => {
-                let pts = self.densified(false);
+                let curvy = self.curvy();
+                let pts = self.shape_points(false);
+                let smooth: Vec<LonLat> = if curvy { pts.clone() } else { vec![] };
                 let tol = self.last_draft_view.map_or(1e-3, |vg| vg.deg_per_px(vg.rect.center(), 2.0));
                 let plan = match map_core::redraw::plan(&self.doc, &pts, tol) {
                     Ok(p) => p,
@@ -456,7 +516,12 @@ impl App {
                     Err(e) => return self.set_status(crate::trf!("重画国界：{e}"), true),
                 };
                 let doc = self.doc.clone();
-                let handle = crate::perf_ui::spawn("重绘共享边界", move || map_core::redraw::apply(&doc, &plan));
+                let handle = crate::perf_ui::spawn("重绘共享边界", move || map_core::redraw::apply(&doc, &plan).map(|(mut d, r)| {
+                    if !smooth.is_empty() {
+                        d.topo.inherit_smooth(&doc.topo, &smooth);
+                    }
+                    (d, r)
+                }));
                 let label = "重画国界";
                 self.bg_edit = Some(BgEdit { label, generation: self.history.generation(),
                     year: self.doc.year, layer: self.doc.active_layer, started: Instant::now(),
@@ -465,12 +530,17 @@ impl App {
                 self.set_status(crate::trf!("{label}：正在计算…"), false);
             }
             Tool::Hatch => {
+                let curvy = self.curvy();
                 let ring = self.drafted();
                 self.clear_draft();
                 if ring.len() >= 3 {
                     let id = map_core::doc::LineId(self.doc.topo.alloc());
                     if self.edit("绘制斜线区域", |d| {
+                        let n = ring.len();
                         d.areas.insert(id, map_core::area::AreaMark::new(ring));
+                        if curvy && (4..=2000).contains(&n) {
+                            d.curve_from_points(id, true)?;
+                        }
                         Ok(())
                     }).is_some() {
                         self.style_new(map_core::features::FeatureRef::Area(id));
@@ -484,7 +554,8 @@ impl App {
             }
             Tool::River => {
                 let (first, last) = (self.draft.first().copied(), self.draft.last().copied());
-                let mut pts = self.densified(false);
+                let curvy = self.curvy();
+                let mut pts = self.shape_points(false);
                 self.clear_draft();
                 // started or ended exactly on a line end of the same kind:
                 // continue that line (its end stays where it was)
@@ -511,7 +582,11 @@ impl App {
                     let n = self.doc.rivers.values().filter(|r| r.route.is_some() == route.is_some()).count() + 1;
                     let id = map_core::doc::LineId(self.doc.topo.alloc());
                     if self.edit(label, |d| {
+                        let many = pts.len();
                         d.rivers.insert(id, map_core::doc::LineFeature { name: format!("{kind}{n}"), pts, route, legend: String::new(), show_name: false, hidden: false });
+                        if curvy && (3..=2000).contains(&many) {
+                            d.curve_from_points(id, true)?;
+                        }
                         Ok(())
                     }).is_some() && route.is_some() {
                         self.style_new(map_core::features::FeatureRef::Route(id));
@@ -577,7 +652,7 @@ impl App {
 
     /// Draft, handles, snapping/tracing hints, fill preview and area.
     pub fn draw_draft(&mut self, painter: &egui::Painter, vg: &ViewGeom, hover: Option<LonLat>) {
-        let draw_tool = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw | Tool::Hatch);
+        let draw_tool = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw | Tool::Hatch) || (self.tool == Tool::Urban && self.urban.mode != crate::urban_ui::UrbanMode::Select);
         if let Some(bg) = &self.bg_edit {
             let t = bg.started.elapsed().as_secs_f32();
             let dots = ".".repeat(1 + (t * 3.0) as usize % 3);
@@ -592,7 +667,7 @@ impl App {
         let accent = Color32::from_rgb(230, 80, 20);
         let snapped_col = Color32::from_rgb(20, 150, 90);
         let screen: Vec<Option<Pos2>> = self.draft.iter().map(|p| vg.to_screen(*p)).collect();
-        let closed = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch);
+        let closed = self.draft_closes();
         let styled: Option<Vec<Option<Pos2>>> = if self.tool == Tool::Hatch && self.draft.len() >= 2 {
             // a hatched area keeps the placed points and its sides follow the
             // map's grid (as it will be drawn), so preview that outline
@@ -610,6 +685,23 @@ impl App {
                 if let (Some(a), Some(b)) = (st[i], st[(i + 1) % m]) {
                     if (a.x - b.x).abs() < vg.rect.width() * 0.5 {
                         painter.line_segment([a, b], Stroke::new(1.6, Color32::from_rgb(120, 40, 10)));
+                    }
+                }
+            }
+        }
+        // the curve it will be kept as
+        if self.curvy_at(vg) && self.draft.len() >= 3 {
+            let mut pts = self.styled_draft(vg).unwrap_or_else(|| self.draft.clone());
+            if closed {
+                pts.push(pts[0]);
+            }
+            let planar = geom::unwrap_path(&pts, None);
+            let curve = map_core::smooth::spline(&planar, vg.deg_per_px(vg.rect.center(), 1.0), None);
+            let sp: Vec<Option<Pos2>> = curve.iter().map(|q| vg.to_screen(LonLat::new(geom::wrap_lon(q[0]), q[1]))).collect();
+            for w in sp.windows(2) {
+                if let (Some(a), Some(b)) = (w[0], w[1]) {
+                    if (a.x - b.x).abs() < vg.rect.width() * 0.5 {
+                        painter.line_segment([a, b], Stroke::new(1.8, Color32::from_rgb(120, 40, 10)));
                     }
                 }
             }
@@ -649,8 +741,8 @@ impl App {
             if self.gestures.draft_point.is_none() {
                 let hs = vg.to_screen(h);
                 let tol = hs.map_or(0.5, |s| vg.deg_per_px(s, GRAB_PX));
-                let (q, s) = self.snap(h, tol);
-                let ctrl = painter.ctx().input(|i| i.modifiers.command);
+                let (ctrl, shift) = painter.ctx().input(|i| (i.modifiers.command, i.modifiers.shift));
+                let (q, s) = if self.tool == Tool::Urban { (self.urban_point(vg, h, ctrl, shift), false) } else { self.snap(h, tol) };
                 let key = (self.draft.last().copied().unwrap(), q);
                 let traced = if s && !ctrl {
                     if self.trace_preview.as_ref().is_none_or(|(k, _)| *k != key) {

@@ -167,6 +167,10 @@ pub struct App {
     pub trace_preview: Option<((LonLat, LonLat), Option<Vec<LonLat>>)>,
     /// A drawn shape being applied in the background.
     pub bg_edit: Option<crate::draw_ui::BgEdit>,
+    /// The city tool (see `urban_ui`).
+    pub(crate) urban: crate::urban_ui::UrbanUi,
+    /// Shapes drawn farther out than the metre scale are kept as curves.
+    pub auto_curves: bool,
     /// Line style for drawn shapes, and its roughness (0-1).
     pub line_style: map_core::shape::LineStyle,
     pub roughness: f32,
@@ -469,6 +473,8 @@ impl App {
             trace: true,
             trace_preview: None,
             bg_edit: None,
+            urban: Default::default(),
+            auto_curves: true,
             line_style: map_core::shape::LineStyle::Plain,
             roughness: 0.5,
             styled_cache: None,

@@ -206,7 +206,7 @@ pub struct Layer {
     pub shares: ShareStore,
 }
 
-pub const FORMAT_VERSION: u32 = 12;
+pub const FORMAT_VERSION: u32 = 13;
 /// Built-in, geometry-derived field key.
 pub const AREA_KEY: &str = "area_km2";
 
@@ -1079,6 +1079,9 @@ pub struct Document {
     /// Elevation over the globe, shown as hill shading (see [`crate::terrain`]).
     #[serde(default, with = "crate::terrain::opt_arc", skip_serializing_if = "Option::is_none")]
     pub terrain: Option<std::sync::Arc<crate::terrain::Terrain>>,
+    /// Streets, plots and buildings for the street scale (see [`crate::urban`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub urban: Option<std::sync::Arc<crate::urban::UrbanPlan>>,
 }
 
 /// Change points of one face's ownership: year → owner from that year on.
@@ -1207,6 +1210,7 @@ impl Document {
             next_event_id: None,
             name_styles: OrdMap::new(),
             terrain: None,
+            urban: None,
         }
     }
 

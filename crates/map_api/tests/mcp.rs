@@ -60,7 +60,7 @@ fn a_whole_client_session() {
 
     let tools = by_id(&a, 2)["result"]["tools"].as_array().unwrap().clone();
     // thirteen that read; the edits (on a draft) and the draft's own tools
-    assert_eq!(tools.len(), 42);
+    assert_eq!(tools.len(), 48);
     for name in ["edit_set_visibility", "edit_add_field", "edit_set_value", "edit_import_table", "entity_neighbours", "entity_outline", "world_adjacency", "edit_campaign", "edit_annex", "edit_secede", "edit_generate_world"] {
         assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
     }

@@ -54,7 +54,9 @@ fn content_version(doc: &Document) -> u32 {
     use map_core::{area::Pattern, styles::Look};
 
     let chart = doc.star_chart.as_deref();
-    if doc.topo.edges.values().any(|edge| edge.smooth) {
+    if doc.urban.as_ref().is_some_and(|plan| !plan.is_empty()) {
+        13
+    } else if doc.topo.edges.values().any(|edge| edge.smooth) {
         12
     } else if doc.symbols.values().any(|symbol| symbol.pixels.is_some()) {
         11
@@ -140,6 +142,7 @@ fn validate_generated(doc: &Document) -> Result<(), String> {
     }
     if let Some(p) = &doc.environment { p.validate()?; }
     if let Some(p) = &doc.visualization { p.validate()?; }
+    if let Some(p) = &doc.urban { p.validate()?; }
     Ok(())
 }
 

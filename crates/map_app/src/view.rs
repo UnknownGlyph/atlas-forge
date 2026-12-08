@@ -38,6 +38,8 @@ pub enum Tool {
     Pen,
     /// Takes a feature's look (and style) to the selected features.
     Eyedropper,
+    /// Streets, buildings and plots at the street scale (see `urban_ui`).
+    Urban,
 }
 
 impl Tool {
@@ -46,7 +48,7 @@ impl Tool {
         matches!(self, Tool::Split | Tool::Redraw)
     }
 
-    pub const ALL: [Tool; 17] = [
+    pub const ALL: [Tool; 18] = [
         Tool::Select,
         Tool::DrawLand,
         Tool::DrawLake,
@@ -61,6 +63,7 @@ impl Tool {
         Tool::Label,
         Tool::Symbol,
         Tool::Hatch,
+        Tool::Urban,
         Tool::Eyedropper,
         Tool::Measure,
         Tool::Align,
@@ -99,6 +102,7 @@ impl Tool {
             Tool::Measure => Key::D,
             Tool::Pen => Key::P,
             Tool::Eyedropper => Key::I,
+            Tool::Urban => Key::U,
         }
     }
 
@@ -132,6 +136,7 @@ impl Tool {
             Tool::Measure => "测量  D",
             Tool::Pen => "钢笔 / 曲线  P",
             Tool::Eyedropper => "吸管  I",
+            Tool::Urban => "城市街区  U",
         }
     }
 
@@ -154,6 +159,7 @@ impl Tool {
             Tool::Symbol => "单击空白处放置符号（山峰、战役、首都、港口、要塞、遗址），单击选中，拖动移动，右键或 Delete 删除；可命名并设置显示的年份范围（未选年份时全部显示）。",
             Tool::Pen => "用贝塞尔曲线画河流、线路或斜线区域（在选项栏选择）：单击放尖角锚点，按住拖动放平滑锚点并拉出控制柄；画区域时单击第一个锚点闭合；双击或回车完成，右键或 Backspace 撤回上一个锚点，Esc 放弃。没有在画时，单击一条线或区域选中它，拖动其锚点与控制柄修改。",
             Tool::Eyedropper => "先用选择工具选中要修改的线路、区域、文字或符号，再用吸管单击作样板的要素：所选的同类要素换成它的外观；样板使用某个样式时，它们也使用这个样式。",
+            Tool::Urban => "放大到街道尺度绘制城市：街道（单击加点，宽度以米计）、建筑（可整理成直角或三点画矩形）、地块（公园、广场、水面等），或圈出一片范围自动生成街道、街区与建筑并给出人口与岗位，预览后应用。点会吸附到已有街道与转角，接近直角时取直角，长度取整到米；Ctrl 临时关闭，Shift 约束 15° 方向。",
             Tool::Label => "双击空白处添加地图文字；拖动国家标注到想要的位置（所有年份相同，始终显示，导出同样生效）；单击标注选中国家，在国家属性中旋转、缩放、隐藏或恢复自动。此工具下显示全部标注（含被避让和隐藏的）。",
         }
     }
@@ -233,6 +239,12 @@ impl ViewGeom {
             _ => 1.0,
         }
     }
+    /// Metres on the ground per screen pixel at the view's middle, on a
+    /// planet of radius `radius_km`.
+    pub fn metres_per_px(&self, radius_km: f64) -> f64 {
+        self.deg_per_px(self.rect.center(), 1.0).to_radians() * radius_km * 1000.0
+    }
+
     pub fn px_per_deg(&self) -> f64 {
         match self.kind {
             ViewKind::Flat => self.cam.zoom * std::f64::consts::PI / 180.0,
@@ -700,7 +712,9 @@ impl App {
             self.draw_river_marks(&painter, &vg, hover_ll);
             self.draw_curve_overlay(&painter, &vg, hover_ll);
             self.draw_area_handles(&painter, &vg, hover_ll);
+            self.draw_urban_draft(&painter, &vg, hover_ll);
             self.draw_draft(&painter, &vg, hover_ll);
+            self.draw_urban_measure(&painter, &vg, hover_ll);
             self.draw_measure(&painter, &vg, hover_ll);
             self.draw_underlay_marks(&painter, &vg);
         }
@@ -894,6 +908,7 @@ impl App {
                 self.draft_input(resp, vg, p)
             }
             Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw => self.draft_input(resp, vg, p),
+            Tool::Urban => self.urban_input(resp, vg, p),
             Tool::EditVertex if self.doc.year.is_some() && self.vertex_dated => self.dated_vertex_input(resp, vg, p, tol),
             Tool::EditVertex => {
                 if resp.drag_started_by(Primary) {
@@ -1037,6 +1052,7 @@ impl App {
         let t_a = std::time::Instant::now();
         // drawn features, layer by layer: those in no layer first, then
         // each layer from the bottom of the stack up, with its opacity
+        self.draw_urban(painter, vg);
         let mut layers = self.draw_layers.borrow_mut();
         for layer in layers.for_document(&self.doc) {
             let mut p = painter.clone();

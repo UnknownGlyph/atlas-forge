@@ -98,6 +98,15 @@ pub(crate) fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
                 p.line_segment([at(x, 7.0), at(x, if i % 2 == 0 { 10.5 } else { 9.0 })], thin);
             }
         }
+        Tool::Urban => {
+            // a street between two blocks of houses
+            p.line_segment([at(2.5, 10.0), at(17.5, 10.0)], Stroke::new(2.2 * s, c));
+            p.rect_filled(rect_at(4.0, 3.5, 9.0, 7.5), 0.0, c);
+            p.rect_filled(rect_at(11.0, 3.5, 16.0, 7.5), 0.0, soft);
+            p.rect_stroke(rect_at(11.0, 3.5, 16.0, 7.5), 0.0, thin, egui::StrokeKind::Middle);
+            p.rect_filled(rect_at(4.0, 12.5, 16.0, 16.5), 0.0, soft);
+            p.rect_stroke(rect_at(4.0, 12.5, 16.0, 16.5), 0.0, thin, egui::StrokeKind::Middle);
+        }
         Tool::Align => {
             p.rect_stroke(rect_at(3.0, 5.0, 17.0, 15.0), 0.0, thin, egui::StrokeKind::Middle);
             p.circle_stroke(at(10.0, 10.0), 2.6 * s, line);
@@ -119,7 +128,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (i, t) in Tool::ALL.into_iter().enumerate() {
             // groups: looking, land and borders, territory, things on the map, aids
-            if matches!(i, 1 | 6 | 8 | 15) {
+            if matches!(i, 1 | 6 | 8 | 16) {
                 ui.add_space(3.0);
                 ui.separator();
                 ui.add_space(3.0);
@@ -203,6 +212,9 @@ impl App {
                 self.pen_options(ui);
                 ui.separator();
             }
+            if tool == Tool::Urban {
+                self.urban_options(ui);
+            }
             use map_core::styles::StyleKind;
             let makes = match tool {
                 Tool::River if self.route_mode => Some(StyleKind::Route),
@@ -238,6 +250,7 @@ impl App {
                 ui.checkbox(&mut self.trace, crate::i18n::tr("沿边界描线")).on_hover_text(crate::i18n::tr("两个草稿点都吸附在边界上时，沿已有边界连接（都在海岸上时只沿海岸）；按住 Ctrl 临时关闭"));
             }
             if drawing {
+                ui.checkbox(&mut self.auto_curves, crate::i18n::tr("米级以上画成曲线")).on_hover_text(crate::i18n::tr("放大到每像素不足 10 米之前，画出的陆地、湖泊、区域、河流与边界存为平滑曲线；更近时按所点的直线保存。"));
                 ui.label(crate::i18n::tr("线条"));
                 egui::ComboBox::from_id_salt("line-style").selected_text(self.line_style.name()).width(96.0).show_ui(ui, |ui| {
                     for s in map_core::shape::LineStyle::ALL {

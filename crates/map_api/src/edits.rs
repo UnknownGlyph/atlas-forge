@@ -401,7 +401,10 @@ impl Session {
             }
             _ => match crate::semantic::edit(&mut d, op, args, ctx)? {
                 Some(done) => done,
-                None => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+                None => match crate::urban::edit(&mut d, op, args, ctx)? {
+                    Some(done) => done,
+                    None => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+                },
             },
         };
         d.topo.validate().map_err(|e| ApiError::Failed(format!("编辑后拓扑无效，未采用：{e}")))?;

@@ -31,6 +31,8 @@ File → New world wizard…: planet radius, land share, continents, roughness, 
 - **Draw land / carve water**, **expand** (unclaimed land and sea only) or **take** (neighbours' land too) for the selected country, **assign** a face, **fill bucket**, **split** and **merge**.
 - Snapping to edges, nodes and guides while drawing (hold Ctrl to turn it off for a moment).
 - Undo / redo with Ctrl+Z / Ctrl+Y; the History panel jumps to any step.
+- Land, lakes, hatched areas, rivers and split lines drawn farther out than 10 m a pixel are kept as smooth curves; drawn closer in, they keep the straight sides as placed ("Curves above the metre scale" in the options bar). The flat map zooms to about 3 cm a pixel, the globe to under a metre above the ground.
+- **City blocks (U)**, at street scale: streets with widths in metres, buildings (squared up, or a rectangle from three clicks), plots (parks, squares, water and more), or *Fill an outline*: circle an area to lay out a street grid, blocks, lots and buildings, previewed before it is applied, with the residents and jobs the floor area holds. Points snap to streets and corners, keep right angles and round lengths to whole metres. On a world's main map one fill makes at most about 40,000 items; *New street board* in a city's properties copies the land, water and blocks within 3 km onto a linked board in Mercator, where a fill may make 200,000.
 
 ## 5. Years and history
 

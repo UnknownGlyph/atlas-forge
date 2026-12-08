@@ -56,6 +56,7 @@ pub mod transfer;
 pub mod topo;
 mod land_move;
 pub mod underlay;
+pub mod urban;
 pub mod worldgen;
 pub mod environment;
 pub mod visualization;

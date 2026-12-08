@@ -163,3 +163,36 @@ fn outlines_are_natural_unless_asked_straight() {
     let (id, river) = s.doc().rivers.iter().next().map(|(id, r)| (*id, r.clone())).unwrap();
     assert!(s.doc().curves.contains_key(&id) && river.pts.len() > 20, "{}", river.pts.len());
 }
+
+#[test]
+fn a_town_is_laid_out_in_an_outline_with_its_residents() {
+    let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
+    call(&mut s, "edit_draw_land", json!({"polygon": [[0, 0], [1, 0], [1, 1], [0, 1]], "outline": "straight"}));
+    call(&mut s, "edit_create", json!({"kind": "city", "name": "甲城", "lon": 0.5, "lat": 0.5}));
+    // an old avenue the grid should follow, and a park
+    call(&mut s, "edit_add_street", json!({"points": [[0.49, 0.49], [0.51, 0.505]], "class": "avenue", "name": "旧大道"}));
+    call(&mut s, "edit_add_building", json!({"polygon": [[0.5101, 0.5101], [0.5103, 0.5101], [0.51031, 0.5102], [0.5101, 0.5102]], "levels": 3, "use": "temple"}));
+    fails(&mut s, "edit_add_street", json!({"points": [[0.4, 0.4], [0.41, 0.41]], "class": "highway"}));
+    // about 1.1 km across, around the city
+    let r = call(&mut s, "edit_fill_town", json!({"polygon": [[0.495, 0.495], [0.505, 0.495], [0.505, 0.505], [0.495, 0.505]], "seed": 7}));
+    let st = &r["result"]["result"]["stats"];
+    assert!(st["buildings"].as_u64().unwrap() > 300 && st["residents"].as_f64().unwrap() > 1000.0, "{st}");
+    assert_eq!(r["result"]["result"]["population"]["written"], true, "{r}");
+    let d = s.doc();
+    let city = d.entities.iter().find(|(_, e)| e.name == "甲城").map(|(id, _)| *id).unwrap();
+    let f = d.field_by_key("population").unwrap();
+    assert_eq!(d.raw_value(city, f).and_then(|v| v.as_num()), st["residents"].as_f64());
+    // the old avenue stays; the temple outside the outline too
+    assert!(d.urban().streets.values().any(|x| x.name == "旧大道"));
+    assert!(d.urban().buildings.values().any(|b| b.usage == map_core::urban::Use::Temple));
+    // a second fill only compares with the recorded number
+    let again = call(&mut s, "edit_fill_town", json!({"polygon": [[0.495, 0.495], [0.505, 0.495], [0.505, 0.505], [0.495, 0.505]], "seed": 8, "levels": [8, 3]}));
+    assert_eq!(again["result"]["result"]["population"]["written"], false);
+    assert!(again["result"]["result"]["population"]["ratio"].as_f64().unwrap() > 1.0);
+    let q = call(&mut s, "urban_stats", json!({"polygon": [[0.499, 0.499], [0.501, 0.499], [0.501, 0.501], [0.499, 0.501]]}));
+    assert!(q["result"]["stats"]["buildings"].as_u64().unwrap() > 0);
+    // too large an outline for buildings is refused
+    fails(&mut s, "edit_fill_town", json!({"polygon": [[0, 0], [1, 0], [1, 1], [0, 1]]}));
+    call(&mut s, "edit_remove_urban", json!({"polygon": [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]]}));
+    assert!(s.doc().urban().is_empty());
+}

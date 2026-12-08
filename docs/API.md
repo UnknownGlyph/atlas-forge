@@ -92,6 +92,19 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `edit.delete` | 删除单位；仍有领土或下级时需 `force: true` |
 | `edit.draw_land`、`edit.draw_lake`、`edit.add_river` | `outline` 决定画出的形状：`natural`（默认）在给出的折线上加入自然的曲折，存为平滑边界或曲线；`smooth` 只把折线连成平滑曲线；`straight` 按原样保留折线。平滑边界在任何缩放下都画成曲线，只有放大到米级才看得出逐段的折线 |
 
+### 城市平面
+
+街道、地块与建筑是地图上的版面，不改变领土；坐标为经纬度，尺寸以米计。
+
+| 操作 | 内容 |
+|---|---|
+| `edit.add_street` | 街道中心线 `points`，`class` 为 avenue、street、lane、path（默认宽 24、12、6、3 m），`width` 可另给，`name` 可选 |
+| `edit.add_building` | 建筑轮廓 `polygon`，`levels` 层数，`use` 为 housing、shops、works、public、temple、fort；`square`（默认 true）整理成直角 |
+| `edit.add_plot` | 地块 `polygon`，`kind` 为 block、park、square、water、field、cemetery、yard、town |
+| `edit.fill_town` | 在 `polygon` 内生成城镇：沿已有街道（或范围长边）的网格、大道、街区、地块与建筑。可给 `detail`（streets、blocks、buildings）、`block`、`lot`、`levels`、`organic`、`avenue_every`、`parks`、`angle`、`seed`、`replace`。返回街道、建筑面积与估算的居民和岗位（每人 30 m²、每个岗位 25 m² 建筑面积）。范围内只有一个城市时，居民数写入它的 `population` 字段；已有记录时只返回两者之比。一次最多生成 4 万个要素 |
+| `edit.remove_urban` | 移除 `polygon` 内的地块与建筑，以及完全在内的街道（`keep_streets` 保留街道） |
+| `urban.stats` | 只读：城市平面在所给年份的数字，给 `polygon` 时只算其中的部分 |
+
 规划这些编辑时，先用 `entity.neighbours` 与 `world.adjacency` 了解相邻关系，用 `entity.outline` 的轮廓和 `inside_point` 选点，再用 `draft.changes` 核对影响。
 
 ## 安全与限制
