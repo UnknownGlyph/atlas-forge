@@ -3,7 +3,7 @@
 //! it houses written to a city inside it), and the plan's figures.
 
 use crate::{guard, ApiError, Context, Session};
-use map_core::doc::{Document, EntityKind, FieldKind, Value as FieldValue};
+use map_core::doc::{Document, EntityKind};
 use map_core::geom::{self, LonLat};
 use map_core::urban::{self, Building, Detail, FillSpec, Plane, Plot, PlotKind, Street, StreetClass, Use};
 use serde_json::{json, Value};
@@ -122,20 +122,10 @@ fn cities_inside(d: &Document, ring: &[LonLat]) -> Vec<map_core::EntityId> {
 /// missing), unless it already has a value in that year; returns what was
 /// done and the value there was.
 pub(crate) fn record_people(d: &mut Document, city: map_core::EntityId, people: f64, year: Option<i32>) -> Value {
-    let field = match d.field_by_key("population") {
-        Some(f) => f,
-        None => match d.add_field("population", "人口", FieldKind::Number, None) {
-            Ok(f) => f,
-            Err(e) => return json!({"written": false, "reason": e}),
-        },
-    };
-    let had = d.raw_value(city, field).and_then(|v| v.as_num());
-    match had {
-        Some(v) => json!({"written": false, "city": city.0, "recorded": v, "ratio": if v > 0.0 { (people / v * 100.0).round() / 100.0 } else { 0.0 }}),
-        None => {
-            d.set_value(city, field, year, Some(FieldValue::Num(people.round())));
-            json!({"written": true, "city": city.0, "population": people.round()})
-        }
+    match map_core::lasso::record_population(d, city, people, year) {
+        (true, _) => json!({"written": true, "city": city.0, "population": people.round()}),
+        (false, Some(v)) => json!({"written": false, "city": city.0, "recorded": v, "ratio": if v > 0.0 { (people / v * 100.0).round() / 100.0 } else { 0.0 }}),
+        (false, None) => json!({"written": false, "reason": "无法新建 population 字段"}),
     }
 }
 

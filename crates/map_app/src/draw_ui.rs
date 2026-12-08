@@ -45,7 +45,7 @@ pub struct BgEdit {
 impl App {
     /// The draft is a closed outline (else an open line).
     pub(crate) fn draft_closes(&self) -> bool {
-        matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch) || (self.tool == Tool::Urban && self.urban.mode.closed())
+        matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::Hatch | Tool::Lasso) || (self.tool == Tool::Urban && self.urban.mode.closed())
     }
 
     fn is_snapped(&self, i: usize) -> bool {
@@ -490,6 +490,11 @@ impl App {
                 self.clear_draft();
                 self.finish_urban(pts);
             }
+            Tool::Lasso => {
+                let ring = self.drafted();
+                self.clear_draft();
+                self.finish_lasso(ring);
+            }
             Tool::Split => {
                 let curvy = self.curvy();
                 let pts = self.shape_points(false);
@@ -652,7 +657,7 @@ impl App {
 
     /// Draft, handles, snapping/tracing hints, fill preview and area.
     pub fn draw_draft(&mut self, painter: &egui::Painter, vg: &ViewGeom, hover: Option<LonLat>) {
-        let draw_tool = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw | Tool::Hatch) || (self.tool == Tool::Urban && self.urban.mode != crate::urban_ui::UrbanMode::Select);
+        let draw_tool = matches!(self.tool, Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw | Tool::Hatch | Tool::Lasso) || (self.tool == Tool::Urban && self.urban.mode != crate::urban_ui::UrbanMode::Select);
         if let Some(bg) = &self.bg_edit {
             let t = bg.started.elapsed().as_secs_f32();
             let dots = ".".repeat(1 + (t * 3.0) as usize % 3);

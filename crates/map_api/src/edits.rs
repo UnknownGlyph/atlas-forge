@@ -403,7 +403,10 @@ impl Session {
                 Some(done) => done,
                 None => match crate::urban::edit(&mut d, op, args, ctx)? {
                     Some(done) => done,
-                    None => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+                    None => match crate::lasso::edit(&mut d, op, args, ctx)? {
+                        Some(done) => done,
+                        None => return Err(ApiError::Unsupported(format!("没有编辑操作“{op}”"))),
+                    },
                 },
             },
         };

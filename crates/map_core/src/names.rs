@@ -244,6 +244,18 @@ pub fn generate(style: NameStyle, kind: NameKind, rng: &mut Rng) -> String {
     }
 }
 
+/// A name for a landmark in a style: a place stem and the word for it
+/// (`cn`, as in "…林"; `latin`, as in "… Forest").
+pub fn feature(style: NameStyle, cn: &str, latin: &str, seed: u64) -> String {
+    let mut rng = Rng::new(seed ^ 0xfea7_0e5e);
+    let s = stem(style, &mut rng);
+    if style == NameStyle::Latin {
+        format!("{s} {latin}")
+    } else {
+        format!("{s}{cn}")
+    }
+}
+
 /// `n` different names not in `taken`, from a seed (fewer if the style
 /// runs out of names after many tries).
 pub fn unique(style: NameStyle, kind: NameKind, n: usize, seed: u64, taken: &HashSet<String>) -> Vec<String> {

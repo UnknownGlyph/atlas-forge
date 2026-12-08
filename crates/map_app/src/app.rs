@@ -169,6 +169,7 @@ pub struct App {
     pub bg_edit: Option<crate::draw_ui::BgEdit>,
     /// The city tool (see `urban_ui`).
     pub(crate) urban: crate::urban_ui::UrbanUi,
+    pub(crate) lasso: crate::lasso_ui::LassoUi,
     /// Shapes drawn farther out than the metre scale are kept as curves.
     pub auto_curves: bool,
     /// Line style for drawn shapes, and its roughness (0-1).
@@ -474,6 +475,7 @@ impl App {
             trace_preview: None,
             bg_edit: None,
             urban: Default::default(),
+            lasso: Default::default(),
             auto_curves: true,
             line_style: map_core::shape::LineStyle::Plain,
             roughness: 0.5,

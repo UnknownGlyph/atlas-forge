@@ -107,6 +107,18 @@ pub(crate) fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
             p.rect_filled(rect_at(4.0, 12.5, 16.0, 16.5), 0.0, soft);
             p.rect_stroke(rect_at(4.0, 12.5, 16.0, 16.5), 0.0, thin, egui::StrokeKind::Middle);
         }
+        Tool::Lasso => {
+            // a dashed loop around a spark
+            let ring: Vec<Pos2> = (0..=24).map(|i| {
+                let t = i as f32 / 24.0 * std::f32::consts::TAU;
+                at(10.0 + 7.0 * t.cos(), 10.5 + 5.5 * t.sin())
+            }).collect();
+            p.extend(Shape::dashed_line(&ring, line, 2.2 * s, 1.6 * s));
+            p.line_segment([at(10.0, 7.0), at(10.0, 14.0)], line);
+            p.line_segment([at(6.5, 10.5), at(13.5, 10.5)], line);
+            p.line_segment([at(8.0, 8.5), at(12.0, 12.5)], thin);
+            p.line_segment([at(12.0, 8.5), at(8.0, 12.5)], thin);
+        }
         Tool::Align => {
             p.rect_stroke(rect_at(3.0, 5.0, 17.0, 15.0), 0.0, thin, egui::StrokeKind::Middle);
             p.circle_stroke(at(10.0, 10.0), 2.6 * s, line);
@@ -118,7 +130,7 @@ pub(crate) fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
 
 /// Whether the tool has a panel of its own beside the strip.
 pub fn has_side_panel(tool: Tool) -> bool {
-    matches!(tool, Tool::Label | Tool::Symbol | Tool::Measure)
+    matches!(tool, Tool::Label | Tool::Symbol | Tool::Measure | Tool::Lasso)
 }
 
 impl App {
@@ -128,7 +140,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 2.0;
         for (i, t) in Tool::ALL.into_iter().enumerate() {
             // groups: looking, land and borders, territory, things on the map, aids
-            if matches!(i, 1 | 6 | 8 | 16) {
+            if matches!(i, 1 | 6 | 8 | 17) {
                 ui.add_space(3.0);
                 ui.separator();
                 ui.add_space(3.0);
@@ -246,7 +258,7 @@ impl App {
             if tool == Tool::Select {
                 ui.checkbox(&mut self.smart_snap, crate::i18n::tr("智能吸附")).on_hover_text(crate::i18n::tr("拖动要素时，关键点（符号与文字的位置、线的两端与中点、区域中心）吸附到其他要素的关键点，或与它们的纬度、经度对齐；显示经纬网时也对齐经纬线。按住 Alt 临时关闭"));
             }
-            if matches!(tool, Tool::DrawLand | Tool::DrawLake | Tool::Split | Tool::Redraw | Tool::Hatch) {
+            if matches!(tool, Tool::DrawLand | Tool::DrawLake | Tool::Split | Tool::Redraw | Tool::Hatch | Tool::Lasso) {
                 ui.checkbox(&mut self.trace, crate::i18n::tr("沿边界描线")).on_hover_text(crate::i18n::tr("两个草稿点都吸附在边界上时，沿已有边界连接（都在海岸上时只沿海岸）；按住 Ctrl 临时关闭"));
             }
             if drawing {
@@ -334,6 +346,7 @@ impl App {
             Tool::Label => self.annotation_panel(ui),
             Tool::Symbol => self.symbol_panel(ui),
             Tool::Measure => self.measure_panel(ui),
+            Tool::Lasso => self.lasso_panel(ui),
             _ => {}
         }
     }

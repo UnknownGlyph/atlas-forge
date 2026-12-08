@@ -105,6 +105,13 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `edit.remove_urban` | 移除 `polygon` 内的地块与建筑，以及完全在内的街道（`keep_streets` 保留街道） |
 | `urban.stats` | 只读：城市平面在所给年份的数字，给 `polygon` 时只算其中的部分 |
 
+### 圈选生成
+
+| 操作 | 内容 |
+|---|---|
+| `area.survey` | 只读：`polygon` 里有什么。返回 `area_km2`、`land_share`、`coast`、`owners`（各归属占陆地的比例）、`cities`、`rivers`、`urban_items`、`height_m`（有地形时的平均与最高）和 `suggestions`（town、islands、settlements、lake、wilds，最合适的在前） |
+| `edit.fill_area` | 按 `kind`（省略时用 `suggestions` 的第一项）填充 `polygon`。town：在陆地部分生成城镇（参数同 `edit.fill_town`），居民写入其中唯一城市的 `population`，没有城市时新建一座。islands：在水域中生成岛屿，主岛超过 300 km² 时设港口城市。settlements：按海岸、河流、高度、纬度和离范围边缘的远近选址放置城镇，相隔约 `spacing_km`（默认 30，最多 80 座），总人口为陆地面积 × `density`（最好土地的人/km²，默认 40）× 土地条件，其中 `urban_share`（默认 0.15）按位序—规模分给各城镇并写入 `population`，`roads`（默认 true）时再用道路连接。lake：在陆地最宽处挖出湖泊。wilds：标出林地，有地形且平均高于 800 m 时为山地。`seed` 决定结果。返回生成的城市与人口（已有人口的城市不覆盖，给出原值）、新增陆地与水域面积、道路、总人口与所用假设 `notes` |
+
 规划这些编辑时，先用 `entity.neighbours` 与 `world.adjacency` 了解相邻关系，用 `entity.outline` 的轮廓和 `inside_point` 选点，再用 `draft.changes` 核对影响。
 
 ## 安全与限制

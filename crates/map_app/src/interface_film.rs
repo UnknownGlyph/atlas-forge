@@ -1107,3 +1107,103 @@ fn city_tool_by_hand() {
     rig.app.on_exit();
     crate::shutdown::finish();
 }
+
+/// The lasso driven by hand: settlements over a coast, islands in the sea
+/// (and taken back with undo), and a town on the coast closer in; each
+/// recognised, previewed and applied through the tool's panel. Checks what
+/// was made and writes pictures of it.
+///   ATLAS_FILM_OUT=<folder> cargo test --release -p map_app --bin atlas -- --ignored lasso_by_hand --nocapture
+#[test]
+#[ignore = "manual: needs a graphics device, writes pictures of the lasso"]
+fn lasso_by_hand() {
+    use crate::view::Tool;
+    use map_core::lasso::Kind;
+    use map_core::LonLat;
+    let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
+    std::fs::create_dir_all(&out).expect("the folder");
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs_file = dir.path().join("prefs.json");
+    let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ui_scale: POINTS, ..Default::default() };
+    map_io::prefs::save(&prefs_file, &prefs).expect("preferences");
+    unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
+    app.layout = Layout::Flat;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(0.5);
+    // a land 6° across with a river, at 30° north
+    let mut doc = map_core::Document::new("圈选测试", 6371.0);
+    let land = [LonLat::new(-3.0, 27.0), LonLat::new(3.0, 27.0), LonLat::new(3.0, 33.0), LonLat::new(-3.0, 33.0)];
+    doc = map_core::overlay::apply(&doc, &land, map_core::overlay::DrawIntent::AddLand).expect("land").0;
+    let river = map_core::doc::LineId(doc.topo.alloc());
+    let pts = vec![LonLat::new(-2.0, 32.0), LonLat::new(-1.0, 30.5), LonLat::new(0.5, 29.5), LonLat::new(2.99, 29.0)];
+    doc.rivers.insert(river, map_core::doc::LineFeature { name: "长河".into(), pts, route: None, legend: String::new(), show_name: false, hidden: false });
+    rig.load(doc);
+    rig.view(-5.0, 25.0, 13.0, 35.0, false);
+    rig.app.set_tool(Tool::Lasso);
+    rig.idle(0.3);
+    rig.snap("lasso-00-land");
+    let circle = |rig: &mut Rig, pts: &[LonLat]| {
+        for q in pts {
+            rig.click(rig.at(*q), 0.3);
+        }
+        rig.click(rig.at(pts[0]), 0.3);
+        rig.idle(0.3);
+    };
+
+    // over the east coast: settlements, joined by roads
+    circle(&mut rig, &[LonLat::new(-1.0, 28.0), LonLat::new(5.0, 28.0), LonLat::new(5.0, 32.0), LonLat::new(-1.0, 32.0)]);
+    let c = rig.app.lasso.circled.as_ref().expect("recognised");
+    println!("coast: land {:.2}, suggestions {:?}", c.survey.land, c.survey.suggestions);
+    assert_eq!(c.kind, Kind::Settlements);
+    let made = c.shown.as_ref().expect("a preview").report.cities.len();
+    rig.snap("lasso-01-settlements-preview");
+    let (cities0, roads0) = (rig.app.doc.entities.len(), rig.app.doc.rivers.len());
+    rig.app.apply_lasso();
+    rig.idle(0.3);
+    assert_eq!(rig.app.doc.entities.len(), cities0 + made);
+    assert!(rig.app.doc.rivers.len() > roads0, "roads");
+    let f = rig.app.doc.field_by_key("population").expect("a population field");
+    let people: f64 = rig.app.doc.entities.keys().filter_map(|e| rig.app.doc.raw_value(*e, f)).filter_map(|v| v.as_num()).sum();
+    println!("settlements: {made} towns, {people:.0} town dwellers");
+    rig.snap("lasso-02-settlements");
+
+    // in the sea: islands, then undone
+    circle(&mut rig, &[LonLat::new(5.5, 26.5), LonLat::new(12.0, 26.5), LonLat::new(12.0, 33.5), LonLat::new(5.5, 33.5)]);
+    let c = rig.app.lasso.circled.as_ref().expect("recognised");
+    assert_eq!(c.kind, Kind::Islands);
+    let s = c.shown.as_ref().expect("a preview");
+    println!("islands: {}", s.report.summary());
+    rig.snap("lasso-03-islands-preview");
+    let faces = rig.app.doc.topo.faces.len();
+    rig.app.apply_lasso();
+    rig.idle(0.3);
+    assert!(rig.app.doc.topo.faces.len() > faces, "new land");
+    rig.snap("lasso-04-islands");
+    rig.app.undo();
+    rig.idle(0.2);
+    assert_eq!(rig.app.doc.topo.faces.len(), faces, "taken back in one step");
+
+    // closer in, a town across the coast
+    let at = LonLat::new(3.0, 30.6);
+    rig.view(at.lon - 0.03, at.lat - 0.02, at.lon + 0.03, at.lat + 0.02, false);
+    rig.idle(0.3);
+    let d = 0.008;
+    circle(&mut rig, &[LonLat::new(at.lon - d, at.lat - d), LonLat::new(at.lon + d, at.lat - d), LonLat::new(at.lon + d, at.lat + d), LonLat::new(at.lon - d, at.lat + d)]);
+    let c = rig.app.lasso.circled.as_ref().expect("recognised");
+    println!("town: land {:.2}, {:.1} km², suggestions {:?}", c.survey.land, c.survey.area_km2, c.survey.suggestions);
+    assert_eq!(c.kind, Kind::Town);
+    rig.snap("lasso-05-town-preview");
+    rig.app.apply_lasso();
+    rig.idle(0.3);
+    let plan = rig.app.doc.urban().clone();
+    println!("town: {} streets, {} buildings", plan.streets.len(), plan.buildings.len());
+    assert!(plan.buildings.len() > 20);
+    assert!(plan.buildings.values().all(|b| b.ring.iter().all(|p| p.lon < 3.0 + 1e-6)), "on the land");
+    rig.snap("lasso-06-town");
+    println!("pictures in {}", out.display());
+    rig.app.on_exit();
+    crate::shutdown::finish();
+}

@@ -1,0 +1,334 @@
+//! Filling what is circled: an outline drawn around part of the map is
+//! looked at (how much of it is land, whose, which cities, rivers and town
+//! plans are in it, how high it is) and filled with what suits it — a town,
+//! islands, settlements with their people and roads, a lake, a forest or
+//! mountains ([`map_core::lasso`]). The fill is shown over the map first;
+//! applying it is one step that Ctrl+Z takes back. A change to the map
+//! while a fill is shown makes it again.
+
+use crate::app::App;
+use crate::view::{Tool, ViewGeom};
+use eframe::egui::{self, Color32, FontId, Pos2, RichText, Shape, Stroke};
+use map_core::geom::LonLat;
+use map_core::lasso::{self, Kind, Report, Spec, Survey};
+use map_core::urban::UrbanPlan;
+use std::cell::RefCell;
+use std::sync::Arc;
+
+/// A fill made and shown, not yet applied.
+pub struct Shown {
+    pub report: Report,
+    roads: Vec<Vec<LonLat>>,
+    /// New cities and those given figures: place, name, people, new.
+    cities: Vec<(LonLat, String, f64, bool)>,
+    area: Option<Vec<LonLat>>,
+    plan: Arc<UrbanPlan>,
+    cache: RefCell<crate::urban_ui::Cache>,
+    ms: u128,
+}
+
+/// An outline drawn with the tool, what it holds and its fill.
+pub struct Circled {
+    pub ring: Vec<LonLat>,
+    pub survey: Survey,
+    pub kind: Kind,
+    pub shown: Result<Shown, String>,
+    /// The map's edit count it was made at.
+    generation: u64,
+}
+
+#[derive(Default)]
+pub struct LassoUi {
+    pub spec: Spec,
+    pub circled: Option<Circled>,
+}
+
+fn kind_help(k: Kind) -> &'static str {
+    match k {
+        Kind::Town => "在范围内的陆地上生成街道、街区与建筑；居民写入范围内城市的人口，没有城市时新建一座。",
+        Kind::Islands => "在范围内的水域中升起一座主岛和几座小岛，海岸自然曲折；主岛够大时设一座港口城市。",
+        Kind::Settlements => "按靠近海岸与河流、地势低、纬度适中选址放置城镇，彼此相隔约一个间距；按土地承载力估算人口，按位序—规模分给各城镇并写入人口字段，再用道路连接。",
+        Kind::Lake => "在范围内陆地最宽处挖出一片湖泊。",
+        Kind::Wilds => "把范围内的陆地标为林地；有地形且平均高于 800 m 时标为山地。",
+    }
+}
+
+impl App {
+    /// An outline was closed with the tool: look at it and show the fill
+    /// that suits it best.
+    pub fn finish_lasso(&mut self, ring: Vec<LonLat>) {
+        if ring.len() < 3 {
+            return;
+        }
+        match lasso::survey(&self.doc, &ring) {
+            Ok(survey) => {
+                let kind = survey.suggestions.first().copied().unwrap_or(Kind::Wilds);
+                self.lasso.circled = Some(Circled { ring, survey, kind, shown: Err(String::new()), generation: self.history.generation() });
+                self.lasso_preview();
+            }
+            Err(e) => self.set_status(crate::trf!("圈选：{e}"), true),
+        }
+    }
+
+    /// Makes the fill of the circled outline again, as now set.
+    pub fn lasso_preview(&mut self) {
+        let mut spec = self.lasso.spec.clone();
+        spec.town.limit = self.fill_limit();
+        let Some(c) = &mut self.lasso.circled else { return };
+        spec.kind = c.kind;
+        let t = std::time::Instant::now();
+        c.generation = self.history.generation();
+        c.shown = lasso::generate(&self.doc, &c.ring, &spec).map(|out| {
+            let doc = &self.doc;
+            let roads = out.doc.rivers.iter().filter(|(id, _)| !doc.rivers.contains_key(*id)).map(|(_, r)| r.pts.clone()).collect();
+            let cities = out.report.cities.iter().filter_map(|n| out.doc.entities.get(&n.id).and_then(|e| e.pos).map(|p| (p, n.name.clone(), n.population, n.new))).collect();
+            let area = out.doc.areas.iter().find(|(id, _)| !doc.areas.contains_key(*id)).map(|(_, a)| a.ring.clone());
+            // the town plan's new items
+            let (old, new) = (doc.urban(), out.doc.urban());
+            let mut plan = UrbanPlan::default();
+            for (_, s) in new.streets.iter().filter(|(id, _)| !old.streets.contains_key(*id)) {
+                plan.add_street(s.clone());
+            }
+            for (_, p) in new.plots.iter().filter(|(id, _)| !old.plots.contains_key(*id)) {
+                plan.add_plot(p.clone());
+            }
+            for (_, b) in new.buildings.iter().filter(|(id, _)| !old.buildings.contains_key(*id)) {
+                plan.add_building(b.clone());
+            }
+            Shown { report: out.report, roads, cities, area, plan: Arc::new(plan), cache: RefCell::default(), ms: t.elapsed().as_millis() }
+        });
+        let told = c.shown.as_ref().map(|s| (s.report.summary(), s.ms)).map_err(Clone::clone);
+        match told {
+            Ok((line, ms)) => self.set_status(crate::trf!("预览：{line}（{ms} ms）。在工具面板中应用或放弃"), false),
+            Err(e) => self.set_status(crate::trf!("圈选生成：{e}"), true),
+        }
+    }
+
+    /// Puts the shown fill into the map, as one step.
+    pub fn apply_lasso(&mut self) {
+        let Some(c) = self.lasso.circled.take() else { return };
+        let mut spec = self.lasso.spec.clone();
+        spec.kind = c.kind;
+        spec.town.limit = self.fill_limit();
+        let label = crate::trf!("圈选生成{}", crate::i18n::tr(c.kind.name()));
+        let ring = c.ring;
+        if let Some(rep) = self.edit(&label, move |d| {
+            let out = lasso::generate(d, &ring, &spec)?;
+            *d = out.doc;
+            Ok(out.report)
+        }) {
+            let line = rep.summary();
+            self.set_status(crate::trf!("已生成：{line}（Ctrl+Z 撤销）"), false);
+        }
+    }
+
+    /// The circled outline and its fill, over the map.
+    pub fn draw_lasso(&self, painter: &egui::Painter, vg: &ViewGeom) {
+        if self.tool != Tool::Lasso {
+            return;
+        }
+        let Some(c) = &self.lasso.circled else { return };
+        let accent = Color32::from_rgb(230, 80, 20);
+        let screen = |pts: &[LonLat], close: bool| -> Vec<Pos2> { pts.iter().chain(if close { pts.first() } else { None }).filter_map(|q| vg.to_screen(*q)).collect() };
+        if let Ok(s) = &c.shown {
+            let r = self.doc.radius();
+            if !s.plan.is_empty() {
+                let mpp = vg.metres_per_px(r);
+                crate::urban_ui::paint(&mut s.cache.borrow_mut(), &s.plan, r, painter, vg, mpp.min(crate::urban_ui::FAR_M_PER_PX), None, 0.75, None);
+            }
+            let (land, water) = (self.doc.style.land, self.doc.style.lake);
+            for shape in &s.report.shapes {
+                let colour = if c.kind == Kind::Lake { water } else { land };
+                let pts = screen(shape, true);
+                painter.add(Shape::line(pts, Stroke::new(2.0, Color32::from_rgb(colour[0], colour[1], colour[2]).gamma_multiply(0.9))));
+            }
+            if let Some(a) = &s.area {
+                painter.add(Shape::dashed_line(&screen(a, true), Stroke::new(1.5, Color32::from_rgb(56, 120, 60)), 5.0, 3.0));
+            }
+            for road in &s.roads {
+                painter.add(Shape::line(screen(road, false), Stroke::new(1.6, Color32::from_rgb(150, 90, 40))));
+            }
+            // every town a dot; names, largest first, where they fit
+            let mut taken: Vec<egui::Rect> = Vec::new();
+            for (p, _, _, new) in &s.cities {
+                if let Some(q) = vg.to_screen(*p) {
+                    painter.circle(q, if *new { 4.0 } else { 3.0 }, Color32::WHITE, Stroke::new(1.5, accent));
+                }
+            }
+            let mut by_size: Vec<&(LonLat, String, f64, bool)> = s.cities.iter().collect();
+            by_size.sort_by(|a, b| b.2.total_cmp(&a.2));
+            for (p, name, people, _) in by_size {
+                let Some(q) = vg.to_screen(*p) else { continue };
+                let galley = painter.layout_no_wrap(format!("{name}  {people:.0}"), FontId::proportional(11.5), Color32::from_gray(30));
+                let r = egui::Rect::from_min_size(q + egui::vec2(6.0, -galley.size().y * 0.5), galley.size());
+                if taken.iter().any(|t| t.intersects(r)) {
+                    continue;
+                }
+                taken.push(r);
+                painter.galley(r.min, galley, Color32::from_gray(30));
+            }
+        }
+        painter.add(Shape::dashed_line(&screen(&c.ring, true), Stroke::new(1.5, accent), 6.0, 4.0));
+    }
+
+    /// The tool's panel: what the outline holds, what to fill it with, and
+    /// what the fill makes.
+    pub fn lasso_panel(&mut self, ui: &mut egui::Ui) {
+        ui.heading(crate::i18n::tr("所圈即生成"));
+        // the map changed under a shown fill: look again
+        if self.lasso.circled.as_ref().is_some_and(|c| c.generation != self.history.generation()) {
+            let kind = self.lasso.circled.as_ref().map(|c| c.kind);
+            let ring = self.lasso.circled.take().map(|c| c.ring).unwrap_or_default();
+            self.finish_lasso(ring);
+            if let (Some(k), Some(c)) = (kind, &mut self.lasso.circled) {
+                if c.kind != k {
+                    c.kind = k;
+                    self.lasso_preview();
+                }
+            }
+        }
+        let Some(c) = &self.lasso.circled else {
+            ui.label(crate::i18n::tr("在地图上圈出一片范围（单击加点或按住拖动，单击起点、双击或回车闭合）。工具会识别其中的陆地、水域、归属、城市与河流，给出适合生成的内容并先预览。"));
+            return;
+        };
+        let sv = &c.survey;
+        let mut changed = false;
+        egui::Grid::new("lasso-survey").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
+            ui.label(crate::i18n::tr("面积"));
+            ui.label(format!("{:.1} km²", sv.area_km2));
+            ui.end_row();
+            ui.label(crate::i18n::tr("陆地"));
+            ui.label(format!("{:.0}%", sv.land * 100.0));
+            ui.end_row();
+            if !sv.owners.is_empty() {
+                ui.label(crate::i18n::tr("归属"));
+                let names: Vec<String> = sv.owners.iter().take(3).map(|(o, s)| {
+                    let n = o.and_then(|o| self.doc.entities.get(&o)).map_or_else(|| crate::i18n::tr("无主").to_string(), |e| e.name.clone());
+                    format!("{n} {:.0}%", s * 100.0)
+                }).collect();
+                ui.label(names.join("，"));
+                ui.end_row();
+            }
+            ui.label(crate::i18n::tr("城市 / 河流"));
+            ui.label(format!("{} / {}", sv.cities.len(), sv.rivers));
+            ui.end_row();
+            if sv.urban > 0 {
+                ui.label(crate::i18n::tr("城市平面要素"));
+                ui.label(sv.urban.to_string());
+                ui.end_row();
+            }
+            if let Some(h) = sv.height {
+                ui.label(crate::i18n::tr("高度"));
+                ui.label(crate::trf!("平均 {} m，最高 {} m", h[0].round(), h[1].round()));
+                ui.end_row();
+            }
+        });
+        ui.separator();
+        ui.label(RichText::new(crate::i18n::tr("生成")).strong());
+        let (suggested, current) = (sv.suggestions.clone(), c.kind);
+        let mut pick = current;
+        for k in Kind::ALL {
+            let mut text = crate::i18n::tr(k.name()).to_string();
+            if suggested.first() == Some(&k) {
+                text.push_str(crate::i18n::tr("（推荐）"));
+            } else if suggested.contains(&k) {
+                text.push_str(crate::i18n::tr("（适合）"));
+            }
+            if ui.radio(pick == k, text).on_hover_text(crate::i18n::tr(kind_help(k))).clicked() {
+                pick = k;
+            }
+        }
+        if pick != current {
+            if let Some(c) = &mut self.lasso.circled {
+                c.kind = pick;
+            }
+            changed = true;
+        }
+        let spec = &mut self.lasso.spec;
+        ui.horizontal(|ui| {
+            ui.label(crate::i18n::tr("种子"));
+            changed |= ui.add(egui::DragValue::new(&mut spec.seed).range(0..=u32::MAX as u64)).changed();
+            if ui.button(crate::i18n::tr("换一个")).clicked() {
+                spec.seed = spec.seed.wrapping_add(1);
+                changed = true;
+            }
+        });
+        if matches!(pick, Kind::Settlements | Kind::Islands) {
+            egui::Grid::new("lasso-people").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
+                ui.label(crate::i18n::tr("人口密度"));
+                changed |= ui.add(egui::DragValue::new(&mut spec.density).range(0.1..=2000.0).speed(0.5).suffix(crate::i18n::tr(" 人/km²"))).on_hover_text(crate::i18n::tr("最好的土地上每平方千米的人数；靠农业的古代地区约几十人")).changed();
+                ui.end_row();
+                ui.label(crate::i18n::tr("城镇人口比例"));
+                let mut pct = spec.urban_share * 100.0;
+                if ui.add(egui::DragValue::new(&mut pct).range(0.0..=100.0).speed(0.2).suffix(" %")).changed() {
+                    spec.urban_share = pct / 100.0;
+                    changed = true;
+                }
+                ui.end_row();
+                if pick == Kind::Settlements {
+                    ui.label(crate::i18n::tr("城镇间距"));
+                    changed |= ui.add(egui::DragValue::new(&mut spec.spacing_km).range(2.0..=500.0).speed(0.5).suffix(" km")).on_hover_text(crate::i18n::tr("相邻城镇大约相隔的距离（集镇约一天往返的路程）")).changed();
+                    ui.end_row();
+                    ui.label(crate::i18n::tr("道路"));
+                    changed |= ui.checkbox(&mut spec.roads, crate::i18n::tr("连接新城镇")).changed();
+                    ui.end_row();
+                }
+            });
+        }
+        if pick == Kind::Town {
+            let mut replace = true;
+            ui.menu_button(crate::i18n::tr("生成设置…"), |ui| {
+                let before = spec.town;
+                crate::urban_ui::fill_settings(ui, &mut spec.town, &mut replace);
+                changed |= spec.town != before;
+            });
+        }
+        if changed {
+            self.lasso_preview();
+        }
+        let Some(c) = &self.lasso.circled else { return };
+        ui.separator();
+        match &c.shown {
+            Ok(s) => {
+                let rep = &s.report;
+                ui.label(RichText::new(rep.summary()).strong());
+                if !rep.cities.is_empty() {
+                    let mut cities = rep.cities.clone();
+                    cities.sort_by(|a, b| b.population.total_cmp(&a.population));
+                    egui::ScrollArea::vertical().max_height(160.0).id_salt("lasso-cities").show(ui, |ui| {
+                        egui::Grid::new("lasso-cities-grid").num_columns(2).striped(true).show(ui, |ui| {
+                            for n in &cities {
+                                ui.label(if n.new { RichText::new(&n.name).strong() } else { RichText::new(&n.name) });
+                                let line = match (n.written, n.recorded) {
+                                    (true, _) => format!("{:.0}", n.population),
+                                    (false, Some(v)) => crate::trf!("{} （已有 {}，不覆盖）", n.population.round(), v.round()),
+                                    (false, None) => format!("{:.0}", n.population),
+                                };
+                                ui.label(line);
+                                ui.end_row();
+                            }
+                        });
+                    });
+                }
+                for n in &rep.notes {
+                    ui.label(RichText::new(n).small().weak());
+                }
+            }
+            Err(e) if e.is_empty() => {}
+            Err(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, e);
+            }
+        }
+        let ok = c.shown.is_ok();
+        let (mut apply, mut drop) = (false, false);
+        ui.horizontal(|ui| {
+            apply = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::i18n::tr("应用")).strong())).clicked();
+            drop = ui.button(crate::i18n::tr("放弃")).clicked();
+        });
+        if apply {
+            self.apply_lasso();
+        } else if drop {
+            self.lasso.circled = None;
+        }
+    }
+}

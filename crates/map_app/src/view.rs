@@ -40,6 +40,8 @@ pub enum Tool {
     Eyedropper,
     /// Streets, buildings and plots at the street scale (see `urban_ui`).
     Urban,
+    /// An outline recognised and filled with what suits it (see `lasso_ui`).
+    Lasso,
 }
 
 impl Tool {
@@ -48,7 +50,7 @@ impl Tool {
         matches!(self, Tool::Split | Tool::Redraw)
     }
 
-    pub const ALL: [Tool; 18] = [
+    pub const ALL: [Tool; 19] = [
         Tool::Select,
         Tool::DrawLand,
         Tool::DrawLake,
@@ -64,6 +66,7 @@ impl Tool {
         Tool::Symbol,
         Tool::Hatch,
         Tool::Urban,
+        Tool::Lasso,
         Tool::Eyedropper,
         Tool::Measure,
         Tool::Align,
@@ -103,6 +106,7 @@ impl Tool {
             Tool::Pen => Key::P,
             Tool::Eyedropper => Key::I,
             Tool::Urban => Key::U,
+            Tool::Lasso => Key::O,
         }
     }
 
@@ -137,6 +141,7 @@ impl Tool {
             Tool::Pen => "钢笔 / 曲线  P",
             Tool::Eyedropper => "吸管  I",
             Tool::Urban => "城市街区  U",
+            Tool::Lasso => "所圈即生成  O",
         }
     }
 
@@ -160,6 +165,7 @@ impl Tool {
             Tool::Pen => "用贝塞尔曲线画河流、线路或斜线区域（在选项栏选择）：单击放尖角锚点，按住拖动放平滑锚点并拉出控制柄；画区域时单击第一个锚点闭合；双击或回车完成，右键或 Backspace 撤回上一个锚点，Esc 放弃。没有在画时，单击一条线或区域选中它，拖动其锚点与控制柄修改。",
             Tool::Eyedropper => "先用选择工具选中要修改的线路、区域、文字或符号，再用吸管单击作样板的要素：所选的同类要素换成它的外观；样板使用某个样式时，它们也使用这个样式。",
             Tool::Urban => "放大到街道尺度绘制城市：街道（单击加点，宽度以米计）、建筑（可整理成直角或三点画矩形）、地块（公园、广场、水面等），或圈出一片范围自动生成街道、街区与建筑并给出人口与岗位，预览后应用。点会吸附到已有街道与转角，接近直角时取直角，长度取整到米；Ctrl 临时关闭，Shift 约束 15° 方向。",
+            Tool::Lasso => "圈出一片范围（像绘制陆地一样单击加点或拖动手绘，可吸附并沿边界描线），工具识别其中的陆地与水域、归属、城市、河流和高度，推荐适合生成的内容：城镇、岛屿、聚落与道路、湖泊、林地或山地；生成的城市带有人口数据。先在地图上预览，在工具面板中换一种、改参数或换种子，应用后可一步撤销。",
             Tool::Label => "双击空白处添加地图文字；拖动国家标注到想要的位置（所有年份相同，始终显示，导出同样生效）；单击标注选中国家，在国家属性中旋转、缩放、隐藏或恢复自动。此工具下显示全部标注（含被避让和隐藏的）。",
         }
     }
@@ -712,6 +718,7 @@ impl App {
             self.draw_river_marks(&painter, &vg, hover_ll);
             self.draw_curve_overlay(&painter, &vg, hover_ll);
             self.draw_area_handles(&painter, &vg, hover_ll);
+            self.draw_lasso(&painter, &vg);
             self.draw_urban_draft(&painter, &vg, hover_ll);
             self.draw_draft(&painter, &vg, hover_ll);
             self.draw_urban_measure(&painter, &vg, hover_ll);
@@ -907,7 +914,7 @@ impl App {
                 }
                 self.draft_input(resp, vg, p)
             }
-            Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw => self.draft_input(resp, vg, p),
+            Tool::DrawLand | Tool::DrawLake | Tool::River | Tool::Split | Tool::Redraw | Tool::Lasso => self.draft_input(resp, vg, p),
             Tool::Urban => self.urban_input(resp, vg, p),
             Tool::EditVertex if self.doc.year.is_some() && self.vertex_dated => self.dated_vertex_input(resp, vg, p, tol),
             Tool::EditVertex => {

@@ -196,3 +196,33 @@ fn a_town_is_laid_out_in_an_outline_with_its_residents() {
     call(&mut s, "edit_remove_urban", json!({"polygon": [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]]}));
     assert!(s.doc().urban().is_empty());
 }
+
+#[test]
+fn a_circled_area_is_recognised_and_filled_with_its_figures() {
+    let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
+    call(&mut s, "edit_draw_land", json!({"polygon": [[0, 0], [4, 0], [4, 4], [0, 4]], "outline": "straight"}));
+    // in the sea: islands first
+    let q = call(&mut s, "area_survey", json!({"polygon": [[6, 0], [9, 0], [9, 3], [6, 3]]}));
+    assert_eq!(q["result"]["suggestions"][0], "islands", "{q}");
+    assert!(q["result"]["land_share"].as_f64().unwrap() < 0.01);
+    let r = call(&mut s, "edit_fill_area", json!({"polygon": [[6, 0], [9, 0], [9, 3], [6, 3]], "seed": 3}));
+    assert_eq!(r["result"]["result"]["kind"], "islands");
+    assert!(r["result"]["result"]["land_added_km2"].as_f64().unwrap() > 1000.0, "{r}");
+    // on the land: settlements with people and roads, the figures in the population field
+    let r = call(&mut s, "edit_fill_area", json!({"polygon": [[0.5, 0.5], [3.5, 0.5], [3.5, 3.5], [0.5, 3.5]], "spacing_km": 60, "seed": 5}));
+    let res = &r["result"]["result"];
+    assert_eq!(res["kind"], "settlements");
+    let cities = res["cities"].as_array().unwrap();
+    assert!(cities.len() >= 5 && res["roads"].as_u64().unwrap() >= cities.len() as u64 - 1, "{res}");
+    let d = s.doc();
+    let f = d.field_by_key("population").unwrap();
+    for c in cities {
+        let id = map_core::EntityId(c["id"].as_u64().unwrap());
+        assert_eq!(d.raw_value(id, f).and_then(|v| v.as_num()), c["population"].as_f64());
+    }
+    // a kind that does not fit is refused, and the draft is unchanged by it
+    let n = d.entities.len();
+    fails(&mut s, "edit_fill_area", json!({"polygon": [[6.2, 3.5], [6.4, 3.5], [6.4, 3.7], [6.2, 3.7]], "kind": "lake"}));
+    fails(&mut s, "edit_fill_area", json!({"polygon": [[0, 0], [1, 0], [1, 1], [0, 1]], "kind": "volcano"}));
+    assert_eq!(s.doc().entities.len(), n);
+}

@@ -123,7 +123,7 @@ struct Item {
 }
 
 #[derive(Default)]
-struct Cache {
+pub(crate) struct Cache {
     streets: imbl::OrdMap<urban::UrbanId, Street>,
     plots: imbl::OrdMap<urban::UrbanId, Plot>,
     buildings: imbl::OrdMap<urban::UrbanId, Building>,
@@ -316,7 +316,7 @@ fn view_box(vg: &ViewGeom) -> Option<[f64; 4]> {
 
 /// Draws a plan's items: plots, street casings, street fills, buildings.
 #[allow(clippy::too_many_arguments)]
-fn paint(cache: &mut Cache, plan: &UrbanPlan, radius: f64, painter: &egui::Painter, vg: &ViewGeom, mpp: f64, year: Option<i32>, alpha: f32, selected: Option<UrbanRef>) {
+pub(crate) fn paint(cache: &mut Cache, plan: &UrbanPlan, radius: f64, painter: &egui::Painter, vg: &ViewGeom, mpp: f64, year: Option<i32>, alpha: f32, selected: Option<UrbanRef>) {
     cache.update(plan, radius);
     if cache.order.is_empty() {
         return;
@@ -704,7 +704,7 @@ impl App {
     }
 
     /// The most a fill may make here: less on a world's main map.
-    fn fill_limit(&self) -> usize {
+    pub(crate) fn fill_limit(&self) -> usize {
         let sub_board = self.doc.book.as_ref().is_some_and(|b| b.current != map_core::world_book::ROOT);
         if sub_board { urban::MAX_FILL_ITEMS } else { urban::MAIN_MAP_FILL_ITEMS }
     }
@@ -867,7 +867,7 @@ fn rectangle(pts: &[LonLat], radius: f64) -> Vec<LonLat> {
 }
 
 /// The fill's settings.
-fn fill_settings(ui: &mut egui::Ui, spec: &mut FillSpec, replace: &mut bool) {
+pub(crate) fn fill_settings(ui: &mut egui::Ui, spec: &mut FillSpec, replace: &mut bool) {
     use crate::i18n::tr;
     egui::Grid::new("fill-spec").num_columns(2).show(ui, |ui| {
         ui.label(tr("细节"));
