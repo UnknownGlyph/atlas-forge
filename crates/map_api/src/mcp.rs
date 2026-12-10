@@ -167,7 +167,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
         }), vec!["mode"]),
         ("edit_generate_world", "edit.generate_world", "在空白世界中用新世界向导生成大陆、地形、河流、国家与首都（同一 seed 得到同一世界）。只能用于空白世界。", json!({
             "name": s("世界名称"), "seed": int("种子"), "land": num("陆地比例 0.1–0.7（默认 0.32）"), "continents": int("大陆数 1–8（默认 3）"),
-            "roughness": num("海岸与边界的曲折 0–1（默认 0.5）"), "countries": int("国家数 0–400（默认 24）"), "rivers": int("河流数 0–200（默认 12）"),
+            "roughness": num("海岸与边界的曲折 0–1（默认 0.5）"), "erosion": num("河流侵蚀 0–1（默认 0.75，0 为不侵蚀）"), "countries": int("国家数 0–400（默认 24）"), "rivers": int("河流数 0–200（默认 12）"),
             "capitals": {"type": "boolean"}, "style": {"type": "string", "enum": ["huaxia", "western", "nordic", "desert", "eastern", "latin"], "description": "地名风格"}
         }), vec![]),
         ("edit_delete", "edit.delete", "删除一个实体（城市、国家、地区）。有领土或下级时须加 force: true。", json!({

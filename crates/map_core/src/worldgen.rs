@@ -24,6 +24,12 @@
 //! 5. The rivers are drawn through their cells, along the border where one
 //!    parts two countries; each capital stands at its country's core.
 //!
+//! Between 1 and 2 the land is carved by rivers (`crate::erosion`): the
+//! relief made by the noise is taken as the uplift and the land brought to
+//! the steady state of the stream-power law, blended with the noise by
+//! `erosion`; ranges stay where they were, cut into ridges and branching
+//! valleys, the lowlands broaden and the rivers follow the valleys.
+//!
 //! The elevation is kept as the document's [`Terrain`] (hill shading).
 
 use crate::build::{build, SourcePolygon};
@@ -62,11 +68,13 @@ pub struct WorldSpec {
     /// A random history: first year, last year, how many changes (the
     /// countries above are the map before it).
     pub history: Option<(i32, i32, usize)>,
+    /// How much the land is carved by rivers (0: the noise as it is).
+    pub erosion: f64,
 }
 
 impl Default for WorldSpec {
     fn default() -> Self {
-        WorldSpec { name: "新世界".into(), radius_km: 6371.0, seed: 1, land: 0.32, continents: 3, roughness: 0.5, countries: 24, style: NameStyle::Huaxia, rivers: 12, capitals: true, history: None }
+        WorldSpec { name: "新世界".into(), radius_km: 6371.0, seed: 1, land: 0.32, continents: 3, roughness: 0.5, countries: 24, style: NameStyle::Huaxia, rivers: 12, capitals: true, history: None, erosion: 0.75 }
     }
 }
 
@@ -378,12 +386,14 @@ fn grow_countries(spec: &WorldSpec, e: &[f64], sea: f64, land: &[bool], masses: 
     if n == 0 {
         return (label, seeds);
     }
-    // each country's speed: exp(0.3 z), z standard normal (Box–Muller)
+    // each country's speed: exp(0.42 z), z standard normal (Box–Muller);
+    // (carved valleys open passes through ranges, so the speeds spread a
+    // little wider to keep the sizes as varied)
     let speed: Vec<f64> = (0..n)
         .map(|_| {
             let (u, v) = (1.0 - rng.next_f64(), rng.next_f64());
             let z = (-2.0 * u.ln()).sqrt() * (std::f64::consts::TAU * v).cos();
-            (0.3 * z).exp().clamp(0.6, 1.7)
+            (0.42 * z).exp().clamp(0.5, 2.0)
         })
         .collect();
     // growth: steep ground costs more, so borders follow ridges
@@ -662,13 +672,38 @@ fn river_line(path: &[usize], label: &[Option<usize>]) -> Vec<LonLat> {
     smooth(&pts, 2)
 }
 
+// ------------------------------------------------------------- erosion
+
+/// Carves the land of `e` by rivers: in metres (the highest land 4500 m,
+/// as the terrain is kept), the relief above the sea as the uplift.
+fn carve(e: &mut [f64], sea: f64, land: &[bool], strength: f64, radius_km: f64) {
+    if strength <= 0.0 {
+        return;
+    }
+    let span = (0..W * H).filter(|c| land[*c]).map(|c| e[c] - sea).fold(0.0, f64::max);
+    if span <= 0.0 {
+        return;
+    }
+    let k = 4500.0 / span;
+    let mut z: Vec<f64> = (0..W * H).map(|c| if land[c] { ((e[c] - sea) * k).max(1.0) } else { (e[c] - sea).min(-1.0) }).collect();
+    let uplift: Vec<f64> = (0..W * H).map(|c| if land[c] { ((e[c] - sea) / span).max(0.02) } else { 0.0 }).collect();
+    let g = crate::erosion::Globe { w: W, h: H, radius_m: radius_km.max(1.0) * 1000.0 };
+    crate::erosion::carve(&g, &mut z, land, &uplift, &crate::erosion::Spec { strength: strength.clamp(0.0, 1.0), ..Default::default() });
+    for c in 0..W * H {
+        if land[c] {
+            e[c] = sea + z[c] / k;
+        }
+    }
+}
+
 // ------------------------------------------------------------- the world
 
 pub fn generate(spec: &WorldSpec) -> Result<(Document, WorldReport), String> {
     let t0 = Instant::now();
     let mut rng = Rng::new(spec.seed);
-    let (e, sea) = elevation(spec, &mut rng);
+    let (mut e, sea) = elevation(spec, &mut rng);
     let land = land_mask(&e, sea);
+    carve(&mut e, sea, &land, spec.erosion, spec.radius_km);
     let masses = components(&land);
     if masses.is_empty() {
         return Err("没有生成陆地：请提高陆地比例".into());

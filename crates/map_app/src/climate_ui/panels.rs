@@ -254,7 +254,7 @@ impl ClimateUi {
             return changed;
         }
         ui.horizontal_wrapped(|ui| {
-            if matches!(p.field, Field::Vegetation | Field::Zone) {
+            if matches!(p.field, Field::Vegetation | Field::Zone | Field::Koppen) {
                 egui::ComboBox::from_id_salt("climate-category")
                     .selected_text(p.field.format(self.manual))
                     .show_ui(ui, |ui| {

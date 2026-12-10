@@ -470,7 +470,7 @@ impl ClimateUi {
         });
         let (lo, hi) = p.field.scale(p.period);
         ui.horizontal_wrapped(|ui| {
-            let steps = if matches!(p.field, Field::Zone | Field::Vegetation) {
+            let steps = if matches!(p.field, Field::Zone | Field::Vegetation | Field::Koppen) {
                 hi as usize
             } else {
                 4

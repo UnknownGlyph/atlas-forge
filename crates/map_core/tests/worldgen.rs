@@ -221,3 +221,39 @@ fn many_countries_and_land_too_small_for_any() {
         assert!(d.topo.faces.values().any(|f| f.kind == FaceKind::Land), "the land is kept");
     }
 }
+
+/// Carving by rivers: the land becomes mostly low with a little high
+/// ground, and the drainage network grows as Earth's does (Hack's law).
+#[test]
+fn rivers_carve_the_land_as_on_earth() {
+    use map_core::erosion::{concavity, hack, Globe};
+    let run = |erosion: f64| generate(&WorldSpec { seed: 5, countries: 0, rivers: 0, erosion, ..WorldSpec::default() }).unwrap().0.terrain.unwrap();
+    let g = Globe { w: 720, h: 360, radius_m: 6.371e6 };
+    let figures = |t: &map_core::terrain::Terrain| {
+        let z: Vec<f64> = t.heights.iter().map(|h| *h as f64).collect();
+        let land: Vec<bool> = z.iter().map(|h| *h > 0.0).collect();
+        // by area: each row's cells weigh cos(latitude)
+        let mut v: Vec<(f64, f64)> = (0..z.len()).filter(|c| land[*c]).map(|c| (z[c], (90.0 - (c / 720) as f64 * 0.5 - 0.25).to_radians().cos())).collect();
+        let total: f64 = v.iter().map(|x| x.1).sum();
+        let mean = v.iter().map(|x| x.0 * x.1).sum::<f64>() / total;
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let (mut acc, mut median) = (0.0, 0.0);
+        for (h, w) in &v {
+            acc += w;
+            median = *h;
+            if acc >= total / 2.0 {
+                break;
+            }
+        }
+        let peak = v.last().unwrap().0;
+        (mean, median, peak, hack(&g, &z, &land), concavity(&g, &z, &land))
+    };
+    let (flat, carved) = (figures(&run(0.0)), figures(&run(0.75)));
+    println!("noise: mean {:.0} m, median {:.0} m, peak {:.0} m, Hack {:?}, concavity {:?}", flat.0, flat.1, flat.2, flat.3, flat.4);
+    println!("carved: mean {:.0} m, median {:.0} m, peak {:.0} m, Hack {:?}, concavity {:?}", carved.0, carved.1, carved.2, carved.3, carved.4);
+    // lower, and more of it low ground than high (the mean above the median)
+    assert!(carved.1 < flat.1 && carved.0 > carved.1, "{flat:?} {carved:?}");
+    let h = carved.3.expect("rivers");
+    assert!((0.45..=0.7).contains(&h), "Hack's exponent {h}");
+    assert!(carved.4.expect("rivers") > 0.2, "concave rivers");
+}

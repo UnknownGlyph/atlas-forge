@@ -2,6 +2,7 @@
 //! corrections are kept separate from natural simulation results.
 mod fit;
 mod geography;
+pub mod koppen;
 mod model;
 mod output;
 mod parameters;
@@ -74,6 +75,8 @@ pub enum Field {
     Zone,
     Vegetation,
     Aridity,
+    /// Köppen–Geiger class ([`koppen`]).
+    Koppen,
 }
 pub const ZONES: [&str; 7] = [
     "极地",
@@ -97,7 +100,7 @@ pub const VEG: [&str; 10] = [
     "冰下水域",
 ];
 impl Field {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Temperature,
         Self::Rain,
         Self::Humidity,
@@ -107,6 +110,7 @@ impl Field {
         Self::Zone,
         Self::Vegetation,
         Self::Aridity,
+        Self::Koppen,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -119,6 +123,7 @@ impl Field {
             Self::Zone => "气候类型",
             Self::Vegetation => "植被适宜性",
             Self::Aridity => "干湿指数 P/PET",
+            Self::Koppen => "柯本气候分类",
         }
     }
     pub fn scale(self, period: Period) -> (f32, f32) {
@@ -131,12 +136,17 @@ impl Field {
             Self::Vegetation => (0., (VEG.len() - 1) as f32),
             Self::Range => (0., 65.),
             Self::Aridity => (0., 2.),
+            Self::Koppen => (0., (koppen::CODES.len() - 1) as f32),
         }
     }
     pub fn format(self, v: f32) -> String {
         match self {
             Self::Zone => ZONES[(v.round() as usize).min(6)].into(),
             Self::Vegetation => VEG[(v.round() as usize).min(VEG.len() - 1)].into(),
+            Self::Koppen => {
+                let k = (v.round().max(0.) as usize).min(koppen::CODES.len() - 1);
+                format!("{} {}", koppen::CODES[k], koppen::NAMES[k])
+            }
             _ => format!("{v:.1}"),
         }
     }
@@ -156,6 +166,10 @@ impl Field {
             [166, 208, 228],
         ];
         let stops = match self {
+            Self::Koppen => {
+                let [r, g, b] = koppen::COLOURS[(v.round().max(0.) as usize).min(koppen::COLOURS.len() - 1)];
+                return [r, g, b, 255];
+            }
             Self::Zone | Self::Vegetation => {
                 let [r, g, b] = CLASSES[(v.round() as usize).min(hi as usize)];
                 return [r, g, b, 255];
@@ -296,6 +310,11 @@ impl Scenario {
                     / self.settings.planet[Param::Period] as f32;
                 daily / (1.25 + 0.12 * self.month(i, Field::Temperature, m)).max(0.25)
             }
+            Field::Koppen => {
+                let temp: [f64; 12] = std::array::from_fn(|n| f64::from(self.month(i, Field::Temperature, n)));
+                let rain: [f64; 12] = std::array::from_fn(|n| f64::from(self.month(i, Field::Rain, n)));
+                koppen::classify(&temp, &rain, center(i).lat >= 0.) as f32
+            }
             Field::Zone | Field::Vegetation => {
                 // Broad annual classes; the vegetation overlay describes climatic suitability.
                 let t = self.value(i, Field::Temperature, Period::Annual);
@@ -330,7 +349,7 @@ impl Scenario {
         }
     }
     pub fn value(&self, i: usize, f: Field, p: Period) -> f32 {
-        if matches!(f, Field::Zone | Field::Vegetation | Field::Range)
+        if matches!(f, Field::Zone | Field::Vegetation | Field::Range | Field::Koppen)
             && !self.edits.contains_key(&(i, f))
         {
             return self.month(i, f, 0);
@@ -346,8 +365,8 @@ impl Scenario {
             }
             return x.atan2(y).to_degrees().rem_euclid(360.);
         }
-        if matches!(f, Field::Zone | Field::Vegetation) {
-            let mut counts = [0; VEG.len()];
+        if matches!(f, Field::Zone | Field::Vegetation | Field::Koppen) {
+            let mut counts = [0; koppen::CODES.len()];
             for m in p.months() {
                 counts[(self.month(i, f, m).round() as usize).min(f.scale(p).1 as usize)] += 1;
             }
@@ -381,7 +400,7 @@ impl Scenario {
                     Field::Rain => v.max(0.) / period.month_count() as f32,
                     Field::Wind => v.rem_euclid(360.),
                     Field::Humidity | Field::Ice => v.clamp(0., 100.),
-                    Field::Zone | Field::Vegetation => v.round().clamp(0., f.scale(period).1),
+                    Field::Zone | Field::Vegetation | Field::Koppen => v.round().clamp(0., f.scale(period).1),
                     Field::Temperature => v.max(-273.15),
                     Field::Range | Field::Aridity => v.max(0.),
                 };

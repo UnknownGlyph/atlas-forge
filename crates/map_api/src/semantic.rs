@@ -348,6 +348,7 @@ pub(crate) fn edit(d: &mut Document, op: &str, args: &Value, ctx: &Context) -> R
                 rivers: int("rivers", 0, 200, 12),
                 capitals: args.get("capitals").and_then(Value::as_bool).unwrap_or(true),
                 history: None,
+                erosion: f64_arg(args, "erosion").unwrap_or(0.75).clamp(0.0, 1.0),
             };
             let (world, rep) = map_core::worldgen::generate(&spec).map_err(ApiError::Failed)?;
             *d = world;

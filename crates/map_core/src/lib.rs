@@ -58,6 +58,7 @@ mod land_move;
 pub mod underlay;
 pub mod urban;
 pub mod lasso;
+pub mod erosion;
 pub mod worldgen;
 pub mod environment;
 pub mod visualization;

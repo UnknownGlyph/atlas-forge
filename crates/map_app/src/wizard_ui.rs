@@ -58,6 +58,9 @@ impl App {
                 ui.label(crate::i18n::tr("海岸与边界的粗糙度"));
                 ui.add(egui::Slider::new(&mut s.roughness, 0.0..=1.0).fixed_decimals(2));
                 ui.end_row();
+                ui.label(crate::i18n::tr("河流侵蚀")).on_hover_text(crate::i18n::tr("按河流的侵蚀把地形刻出分叉的河谷与山脊、开阔的低地（流水侵蚀定律的平衡地形，与噪声地形按比例混合）；0 为不侵蚀"));
+                ui.add(egui::Slider::new(&mut s.erosion, 0.0..=1.0).fixed_decimals(2));
+                ui.end_row();
                 ui.label(crate::i18n::tr("国家数量")).on_hover_text(crate::i18n::tr("0 为只生成陆地（无主）"));
                 ui.add(egui::Slider::new(&mut s.countries, 0..=80));
                 ui.end_row();

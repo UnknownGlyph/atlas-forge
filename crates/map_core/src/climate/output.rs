@@ -7,7 +7,7 @@ impl Scenario {
         let (w, h) = (W * SCALE, H * SCALE);
         let base = self.image(field, period);
         let mut out = vec![0; w * h * 4];
-        let categorical = matches!(field, Field::Zone | Field::Vegetation);
+        let categorical = matches!(field, Field::Zone | Field::Vegetation | Field::Koppen);
         for y in 0..h {
             for x in 0..w {
                 let cell = y / SCALE * W + x / SCALE;

@@ -24,7 +24,7 @@ The [illustrated creation course](tutorial/README.md) includes the editable five
 
 ## 3. Starting from nothing: the new-world wizard
 
-File → New world wizard…: planet radius, land share, continents, roughness, number of countries, name style, rivers, capitals, an optional random history, and a seed (the same seed gives the same world). Everything generated stays editable.
+File → New world wizard…: planet radius, land share, continents, roughness, river erosion, number of countries, name style, rivers, capitals, an optional random history, and a seed (the same seed gives the same world). River erosion carves the noise terrain into branching valleys, ridges and open lowlands by the stream-power law; 0 carves nothing, the default is 0.75. Everything generated stays editable.
 
 ## 4. Drawing
 
@@ -75,7 +75,7 @@ Projects are `.atlas` files. Each save keeps the file it replaces as `.atlas.bak
 
 ## 13. Planetary environment and climate
 
-Open **Tools → Planetary environment and climate…**, then select **运行模拟** to calculate one reference or **实时更新** to update it as the geography changes. The climate panel uses Chinese labels. It includes month and season selectors, a point inspector, editable and lockable fields, saved scenarios and PNG/CSV export. Visible climate overlays are included in map exports. The physical grid has 96 × 48 cells (3.75 degrees). Projects with climate data require a reader supporting file format 2. [Climate guide in Chinese](CLIMATE.md)
+Open **Tools → Planetary environment and climate…**, then select **运行模拟** to calculate one reference or **实时更新** to update it as the geography changes. The climate panel uses Chinese labels. It includes month and season selectors, a point inspector, editable and lockable fields, saved scenarios and PNG/CSV export. Visible climate overlays are included in map exports. Layers include the Köppen–Geiger classification (30 classes). Temperatures come from a seasonal energy balance in which land warms and cools faster than the sea, and rain from a water-vapour budget, so a world without open water gets no rain. The physical grid has 96 × 48 cells (3.75 degrees). Projects with climate data require a reader supporting file format 2. [Climate guide in Chinese](CLIMATE.md)
 
 ### Pixel brush
 

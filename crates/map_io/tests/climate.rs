@@ -137,13 +137,15 @@ fn mapped_features_coasts_through_time_and_dateline() {
 }
 #[test]
 fn mountains_cool_and_suppress_leeward_rain() {
-    let mut g = vec![
-        Ground {
-            surface: Surface::Land,
+    // a continent with the sea to its east, where the trade winds come
+    // from (all rain is water evaporated somewhere: a world all of land
+    // has none)
+    let mut g: Vec<Ground> = (0..W * H)
+        .map(|i| Ground {
+            surface: if (-90.0..30.0).contains(&center(i).lon) { Surface::Land } else { Surface::Water },
             ..Ground::default()
-        };
-        W * H
-    ];
+        })
+        .collect();
     let s = run(preset(0), &g);
     let x = at(0., 2.) % W;
     for row in 0..H {

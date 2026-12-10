@@ -88,7 +88,7 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `edit.add_route` | 线路样式扩展：`dash`（solid、dashed、dotted）、`arrow`、`broad`（宽箭头）、`deco`（none、teeth 战线齿、ticks 铁路短线、peaks 山脉、trees 林带）、`flip`（装饰朝向） |
 | `edit.auto_colour` | 按邻接关系为各单位自动配色，相邻单位颜色不同 |
 | `edit.set_theme` | `mode: political` 恢复政治配色；`mode: choropleth` 按字段 `field` 分级设色，`classes` 2–12，`method` 为 quantile 或 equal |
-| `edit.generate_world` | 只在空白世界中运行世界向导：`seed`、`countries`（≤400）、`continents`、`land`、`roughness`、`rivers`、`capitals`、命名风格 `style`（huaxia、western、nordic、desert、eastern、latin） |
+| `edit.generate_world` | 只在空白世界中运行世界向导：`seed`、`countries`（≤400）、`continents`、`land`、`roughness`、`erosion`（河流侵蚀 0–1，默认 0.75）、`rivers`、`capitals`、命名风格 `style`（huaxia、western、nordic、desert、eastern、latin） |
 | `edit.delete` | 删除单位；仍有领土或下级时需 `force: true` |
 | `edit.draw_land`、`edit.draw_lake`、`edit.add_river` | `outline` 决定画出的形状：`natural`（默认）在给出的折线上加入自然的曲折，存为平滑边界或曲线；`smooth` 只把折线连成平滑曲线；`straight` 按原样保留折线。平滑边界在任何缩放下都画成曲线，只有放大到米级才看得出逐段的折线 |
 
