@@ -478,8 +478,9 @@ fn town(d: &mut Document, ring: &[LonLat], spec: &Spec, sv: &Survey, report: &mu
     }
     let mut stats = UrbanStats::default();
     let mut existing = d.urban().clone();
-    existing.clear_inside(ring, r, true);
-    d.urban_mut().clear_inside(ring, r, true);
+    let year = d.year;
+    existing.clear_inside(ring, r, true, year);
+    d.urban_mut().clear_inside(ring, r, true, year);
     for (k, piece) in pieces.iter().enumerate() {
         let outline = ring_of(piece, &pl);
         let mut ts = spec.town;

@@ -848,6 +848,11 @@ impl App {
         }
     }
 
+    /// What a preview or report is made for (see [`WorkContext`]).
+    pub(crate) fn work_context(&self) -> WorkContext {
+        WorkContext::of(&self.history, &self.doc)
+    }
+
     pub fn new_doc(&mut self, doc: Document) {
         self.doc = doc;
         self.path = None;
@@ -1792,5 +1797,63 @@ impl eframe::App for App {
                 history_generation: self.history.generation(), dirty: self.dirty, focused,
             });
         }
+    }
+}
+
+/// What a preview, a fill or a report was made for: the map's edit count,
+/// the board shown, the selected year and the partition layer. A preview
+/// made for another is stale: none of these changes the edit count alone
+/// (switching boards, years or layers is not an edit).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WorkContext {
+    generation: u64,
+    board: map_core::world_book::BookId,
+    year: Option<i32>,
+    layer: map_core::doc::LayerId,
+}
+
+impl WorkContext {
+    pub(crate) fn of(history: &History, doc: &Document) -> Self {
+        Self {
+            generation: history.generation(),
+            board: map_core::world_book::WorldBook::current(doc),
+            year: doc.year,
+            layer: doc.active_layer,
+        }
+    }
+}
+
+#[cfg(test)]
+mod work_context_tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_or_another_board_year_or_layer_makes_a_preview_stale() {
+        let mut doc = map_core::sample::demo_world();
+        let mut history = History::default();
+        let made = WorkContext::of(&history, &doc);
+        assert_eq!(WorkContext::of(&history, &doc), made, "nothing changed");
+        // another year
+        doc.set_year(Some(1800));
+        assert_ne!(WorkContext::of(&history, &doc), made);
+        doc.set_year(None);
+        assert_eq!(WorkContext::of(&history, &doc), made, "back to the year it was made for");
+        // another partition layer
+        let culture = doc.add_layer("文化");
+        doc.set_active_layer(culture).unwrap();
+        assert_ne!(WorkContext::of(&history, &doc), made);
+        doc.set_active_layer(map_core::doc::POLITICAL).unwrap();
+        // another board, though its year and layer are the same
+        let mut other = doc.clone();
+        map_core::world_book::WorldBook::edit(&mut other).current = 7;
+        assert_ne!(WorkContext::of(&history, &other), WorkContext::of(&history, &doc));
+        // an edit, and its undo: neither is the map the preview was made on
+        let before = doc.clone();
+        doc.add_event("一件事", 5, None);
+        history.push("事件", before, &doc);
+        let edited = WorkContext::of(&history, &doc);
+        assert_ne!(edited, made);
+        history.undo(&mut doc);
+        assert_ne!(WorkContext::of(&history, &doc), edited);
     }
 }

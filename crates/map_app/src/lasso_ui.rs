@@ -3,10 +3,11 @@
 //! plans are in it, how high it is) and filled with what suits it — a town,
 //! islands, settlements with their people and roads, a lake, a forest or
 //! mountains ([`map_core::lasso`]). The fill is shown over the map first;
-//! applying it is one step that Ctrl+Z takes back. A change to the map
-//! while a fill is shown makes it again.
+//! applying it is one step that Ctrl+Z takes back. A change to the map, or
+//! to the board, year or partition layer, while a fill is shown makes it
+//! again; a fill is applied only as it was shown.
 
-use crate::app::App;
+use crate::app::{App, WorkContext};
 use crate::view::{Tool, ViewGeom};
 use eframe::egui::{self, Color32, FontId, Pos2, RichText, Shape, Stroke};
 use map_core::geom::LonLat;
@@ -33,8 +34,8 @@ pub struct Circled {
     pub survey: Survey,
     pub kind: Kind,
     pub shown: Result<Shown, String>,
-    /// The map's edit count it was made at.
-    generation: u64,
+    /// What it was looked at and filled for.
+    context: WorkContext,
 }
 
 #[derive(Default)]
@@ -63,7 +64,7 @@ impl App {
         match lasso::survey(&self.doc, &ring) {
             Ok(survey) => {
                 let kind = survey.suggestions.first().copied().unwrap_or(Kind::Wilds);
-                self.lasso.circled = Some(Circled { ring, survey, kind, shown: Err(String::new()), generation: self.history.generation() });
+                self.lasso.circled = Some(Circled { ring, survey, kind, shown: Err(String::new()), context: self.work_context() });
                 self.lasso_preview();
             }
             Err(e) => self.set_status(crate::trf!("圈选：{e}"), true),
@@ -74,10 +75,11 @@ impl App {
     pub fn lasso_preview(&mut self) {
         let mut spec = self.lasso.spec.clone();
         spec.town.limit = self.fill_limit();
+        let context = self.work_context();
         let Some(c) = &mut self.lasso.circled else { return };
         spec.kind = c.kind;
         let t = std::time::Instant::now();
-        c.generation = self.history.generation();
+        c.context = context;
         c.shown = lasso::generate(&self.doc, &c.ring, &spec).map(|out| {
             let doc = &self.doc;
             let roads = out.doc.rivers.iter().filter(|(id, _)| !doc.rivers.contains_key(*id)).map(|(_, r)| r.pts.clone()).collect();
@@ -106,19 +108,51 @@ impl App {
 
     /// Puts the shown fill into the map, as one step.
     pub fn apply_lasso(&mut self) {
-        let Some(c) = self.lasso.circled.take() else { return };
+        // only the fill shown: made for something else, it is made again
+        // and shown first
+        if self.lasso_stale() {
+            self.lasso_refresh();
+            self.set_status(crate::i18n::tr("地图、年份、分区层或画板已改变：已按现在的状态重新预览，确认后再应用"), true);
+            return;
+        }
+        let Some(c) = &self.lasso.circled else { return };
+        if c.shown.is_err() {
+            return;
+        }
         let mut spec = self.lasso.spec.clone();
         spec.kind = c.kind;
         spec.town.limit = self.fill_limit();
         let label = crate::trf!("圈选生成{}", crate::i18n::tr(c.kind.name()));
-        let ring = c.ring;
+        let ring = c.ring.clone();
+        // the same map and settings as the preview: the same fill
         if let Some(rep) = self.edit(&label, move |d| {
             let out = lasso::generate(d, &ring, &spec)?;
             *d = out.doc;
             Ok(out.report)
         }) {
+            self.lasso.circled = None;
             let line = rep.summary();
             self.set_status(crate::trf!("已生成：{line}（Ctrl+Z 撤销）"), false);
+        }
+        // on failure the outline and its settings stay, to change and try again
+    }
+
+    /// Whether the fill shown was made for another map, board, year or layer.
+    fn lasso_stale(&self) -> bool {
+        self.lasso.circled.as_ref().is_some_and(|c| c.context != self.work_context())
+    }
+
+    /// Looks at the circled outline again and fills it as now set, keeping
+    /// the kind chosen.
+    fn lasso_refresh(&mut self) {
+        let kind = self.lasso.circled.as_ref().map(|c| c.kind);
+        let ring = self.lasso.circled.take().map(|c| c.ring).unwrap_or_default();
+        self.finish_lasso(ring);
+        if let (Some(k), Some(c)) = (kind, &mut self.lasso.circled) {
+            if c.kind != k {
+                c.kind = k;
+                self.lasso_preview();
+            }
         }
     }
 
@@ -130,7 +164,8 @@ impl App {
         let Some(c) = &self.lasso.circled else { return };
         let accent = Color32::from_rgb(230, 80, 20);
         let screen = |pts: &[LonLat], close: bool| -> Vec<Pos2> { pts.iter().chain(if close { pts.first() } else { None }).filter_map(|q| vg.to_screen(*q)).collect() };
-        if let Ok(s) = &c.shown {
+        // a fill made for another map, year, layer or board is not shown
+        if let Some(s) = c.shown.as_ref().ok().filter(|_| !self.lasso_stale()) {
             let r = self.doc.radius();
             if !s.plan.is_empty() {
                 let mpp = vg.metres_per_px(r);
@@ -175,17 +210,9 @@ impl App {
     /// what the fill makes.
     pub fn lasso_panel(&mut self, ui: &mut egui::Ui) {
         ui.heading(crate::i18n::tr("所圈即生成"));
-        // the map changed under a shown fill: look again
-        if self.lasso.circled.as_ref().is_some_and(|c| c.generation != self.history.generation()) {
-            let kind = self.lasso.circled.as_ref().map(|c| c.kind);
-            let ring = self.lasso.circled.take().map(|c| c.ring).unwrap_or_default();
-            self.finish_lasso(ring);
-            if let (Some(k), Some(c)) = (kind, &mut self.lasso.circled) {
-                if c.kind != k {
-                    c.kind = k;
-                    self.lasso_preview();
-                }
-            }
+        // the map, board, year or layer changed under a shown fill: look again
+        if self.lasso_stale() {
+            self.lasso_refresh();
         }
         let Some(c) = &self.lasso.circled else {
             ui.label(crate::i18n::tr("在地图上圈出一片范围（单击加点或按住拖动，单击起点、双击或回车闭合）。工具会识别其中的陆地、水域、归属、城市与河流，给出适合生成的内容并先预览。"));

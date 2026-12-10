@@ -97,6 +97,67 @@ impl Document {
             }
             next.map_feature(item.what, &moved)?;
         }
+        // the town plan: an item on the block moves whole with it (widths
+        // stay in metres); one reaching onto land not selected stops the move
+        if !self.urban().is_empty() {
+            let leaves = |pts: &[LonLat]| pts.iter().copied().find(|&p| {
+                let face = self.topo.face_at(p);
+                face != BACKGROUND && !block.faces.contains(&face)
+            });
+            let fate = |kind: &str, name: &str, pts: &[LonLat]| -> TResult<bool> {
+                if !pts.iter().copied().any(within) {
+                    return Ok(false);
+                }
+                let called = if name.is_empty() { kind.to_string() } else { format!("{kind}“{name}”") };
+                if let Some(p) = leaves(pts) {
+                    return Err(format!("{called}（约 {:.4}°, {:.4}°）连接了未选中的陆块。请一起选择，或先移开它。", p.lon, p.lat));
+                }
+                if !pts.iter().copied().all(check) {
+                    return Err(format!("移动会使{called}越过极点。"));
+                }
+                Ok(true)
+            };
+            let plan = self.urban();
+            let mut streets = Vec::new();
+            for (id, x) in plan.streets.iter() {
+                if fate("街道", &x.name, &x.pts)? {
+                    streets.push(*id);
+                }
+            }
+            let mut plots = Vec::new();
+            for (id, x) in plan.plots.iter() {
+                let all: Vec<LonLat> = x.ring.iter().chain(x.holes.iter().flatten()).copied().collect();
+                if fate("地块", &x.name, &all)? {
+                    plots.push(*id);
+                }
+            }
+            let mut buildings = Vec::new();
+            for (id, x) in plan.buildings.iter() {
+                if fate("建筑", &x.name, &x.ring)? {
+                    buildings.push(*id);
+                }
+            }
+            if !(streets.is_empty() && plots.is_empty() && buildings.is_empty()) {
+                let shift = |pts: &mut Vec<LonLat>| pts.iter_mut().for_each(|p| *p = moved(*p));
+                let to = next.urban_mut();
+                for id in streets {
+                    if let Some(x) = to.streets.get_mut(&id) {
+                        shift(&mut x.pts);
+                    }
+                }
+                for id in plots {
+                    if let Some(x) = to.plots.get_mut(&id) {
+                        shift(&mut x.ring);
+                        x.holes.iter_mut().for_each(shift);
+                    }
+                }
+                for id in buildings {
+                    if let Some(x) = to.buildings.get_mut(&id) {
+                        shift(&mut x.ring);
+                    }
+                }
+            }
+        }
         for (&id, entity) in &self.entities {
             let position = entity.pos.filter(|p| within(*p));
             let label = entity.label.filter(|l| within(l.at));

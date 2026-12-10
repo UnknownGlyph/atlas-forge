@@ -1,15 +1,16 @@
 //! The plausibility check's window: what in the world is hard to believe,
 //! worst first, each finding a click away from its country or city.
-use crate::app::App;
+use crate::app::{App, WorkContext};
 use eframe::egui;
 use map_core::plausibility::{self, Report, Severity};
 
 #[derive(Default)]
 pub struct PlausibilityUi {
     pub open: bool,
-    /// The report and the history generation it was made at (rechecked
-    /// when the map changes or the year is changed).
-    report: Option<(Report, u64, Option<i32>)>,
+    /// The report and what it was made for: the map, board, year and layer,
+    /// and the climate shown (any change makes it again, so a click always
+    /// goes to what the current report lists).
+    report: Option<(Report, WorkContext, Option<usize>)>,
 }
 
 impl App {
@@ -22,8 +23,8 @@ impl App {
         if !self.plausibility.open {
             return;
         }
-        let now = (self.history.generation(), self.doc.year);
-        if self.plausibility.report.as_ref().is_none_or(|(_, g, y)| (*g, *y) != now) {
+        let now = (self.work_context(), self.doc.climate.as_ref().and_then(|c| c.shown()).map(|s| std::sync::Arc::as_ptr(s) as usize));
+        if self.plausibility.report.as_ref().is_none_or(|(_, c, k)| (*c, *k) != now) {
             self.plausibility.report = Some((plausibility::check(&self.doc), now.0, now.1));
         }
         let mut open = true;

@@ -9,10 +9,13 @@ use map_core::{Document, EntityId};
 
 /// A generated world and its largest country.
 fn world() -> (Document, EntityId) {
-    // the world these tests were written on, before rivers carved the
-    // land: carved, one of the plans of `a_lake_and_an_enclave_inside_stay`
-    // fails to draw (an open bug, see the handover notes)
-    let (d, _) = generate(&WorldSpec { seed: 21, countries: 5, rivers: 6, land: 0.3, continents: 2, erosion: 0.0, ..WorldSpec::default() }).unwrap();
+    world_with(WorldSpec::default().erosion)
+}
+
+/// The test world, its land carved by rivers as much as asked (the
+/// default, or none as before erosion came in).
+fn world_with(erosion: f64) -> (Document, EntityId) {
+    let (d, _) = generate(&WorldSpec { seed: 21, countries: 5, rivers: 6, land: 0.3, continents: 2, erosion, ..WorldSpec::default() }).unwrap();
     let areas = d.areas_by_entity();
     let big = *areas.iter().max_by(|a, b| a.1.total_cmp(b.1)).unwrap().0;
     (d, big)
@@ -139,9 +142,17 @@ fn every_country_of_a_world_can_be_cut_into_ten() {
 /// unit filled the lake and took the enclave).
 #[test]
 fn a_lake_and_an_enclave_inside_stay() {
+    // carved by rivers (the default), and smooth as before erosion: on the
+    // carved world, drawing pieces cut along the coast once failed
+    for erosion in [WorldSpec::default().erosion, 0.0] {
+        lake_and_enclave(erosion);
+    }
+}
+
+fn lake_and_enclave(erosion: f64) {
     use map_core::overlay::{self, DrawIntent};
     use map_core::{FaceKind, LonLat, BACKGROUND};
-    let (mut d, e) = world();
+    let (mut d, e) = world_with(erosion);
     let polys = d.dissolve(e);
     let big = polys.iter().max_by(|a, b| map_core::geom::signed_area(&a.outer).abs().total_cmp(&map_core::geom::signed_area(&b.outer).abs())).unwrap();
     let (c, w) = map_core::geom::interior_point(&big.outer, &big.holes).unwrap();
@@ -154,13 +165,21 @@ fn a_lake_and_an_enclave_inside_stay() {
     let lakes = |d: &Document| -> f64 { d.topo.faces.iter().filter(|(f, x)| **f != BACKGROUND && x.kind == FaceKind::Water).map(|(f, _)| d.topo.face_area(*f, rad)).sum() };
     let enclave = |d: &Document| d.areas_by_entity().get(&other).copied().unwrap_or(0.0);
     let (lake0, enclave0) = (lakes(&d), enclave(&d));
+    let country0 = d.areas_by_entity()[&e];
+    let sea0 = d.topo.face_area(BACKGROUND, rad);
     assert!(lake0 > 0.0);
     for seed in 1..=4 {
         let spec = PartitionSpec { units: 4, seed, ..PartitionSpec::default() };
         let plan = d.partition_plan(e, &spec).unwrap();
         let mut d2 = d.clone();
-        d2.apply_partition(&plan, &spec).unwrap();
+        let units = d2.apply_partition(&plan, &spec).unwrap_or_else(|err| panic!("erosion {erosion}, plan {seed}: {err}"));
         d2.topo.validate().unwrap();
+        // the units share out the country's land exactly; the sea is as it was
+        let areas = d2.areas_by_entity();
+        let shared: f64 = units.iter().map(|u| areas.get(u).copied().unwrap_or(0.0)).sum();
+        assert!((shared - country0).abs() < 1e-6 * country0, "plan {seed}: {country0} km² became {shared} km²");
+        assert!(units.iter().all(|u| areas.get(u).is_some_and(|a| *a > 0.0)), "plan {seed}: an empty unit");
+        assert!((d2.topo.face_area(BACKGROUND, rad) - sea0).abs() < 1e-6 * sea0, "plan {seed}: the sea changed");
         assert!((lakes(&d2) - lake0).abs() < 1e-6 * lake0, "plan {seed}: lakes {} km² became {} km²", lake0, lakes(&d2));
         assert!((enclave(&d2) - enclave0).abs() < 1e-6 * enclave0, "plan {seed}: the enclave {} km² became {} km²", enclave0, enclave(&d2));
     }

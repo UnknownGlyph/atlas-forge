@@ -8,7 +8,7 @@
 //! `docs/RL_EVALUATION.md` on when one would be worth it).
 
 use crate::climate::{self, koppen, Field, Period};
-use crate::doc::{Document, EntityId, EntityKind};
+use crate::doc::{Document, EntityId, EntityKind, POLITICAL};
 use crate::topo::FaceKind;
 use crate::LonLat;
 use serde::Serialize;
@@ -128,19 +128,21 @@ const RANK_SIZE: (f64, f64) = (0.6, 1.6);
 /// times the median either way).
 const OUTPUT_SPREAD: f64 = 40.0;
 
-/// Checks `doc` in its selected year and active layer.
+/// Checks `doc` in its selected year. States are those of the political
+/// layer, whichever layer is being worked on: the units of a culture or
+/// religion layer are not states, and the rules here (capitals, output per
+/// person) are about states.
 pub fn check(doc: &Document) -> Report {
     let mut r = Report::default();
     let year = doc.year;
     let areas = doc.areas_by_entity();
     let number = |e: EntityId, keys: &[&str]| -> Option<f64> { keys.iter().find_map(|k| doc.num_value(e, k, &areas)) };
     let alive = |kind: EntityKind| -> Vec<EntityId> {
-        // countries of the layer being looked at (another layer's are
-        // provinces, cultures or the like); cities wherever they are
+        // the political layer's countries; cities wherever they are
         let mut v: Vec<EntityId> = doc
             .entities
             .iter()
-            .filter(|(_, x)| x.kind == kind && x.exists_in(year) && (kind == EntityKind::City || x.layer == doc.active_layer))
+            .filter(|(_, x)| x.kind == kind && x.exists_in(year) && (kind == EntityKind::City || x.layer == POLITICAL))
             .map(|(id, _)| *id)
             .collect();
         v.sort();
@@ -156,7 +158,7 @@ pub fn check(doc: &Document) -> Report {
     let at = |p: LonLat| -> (bool, Option<EntityId>) {
         let f = doc.topo.face_at(p);
         let land = doc.topo.faces.get(&f).is_some_and(|x| x.kind == FaceKind::Land);
-        (land, doc.owner_at(f, year).and_then(country_of))
+        (land, doc.owner_at_in(POLITICAL, f, year).and_then(country_of))
     };
     let mut found: Vec<Finding> = Vec::new();
     let mut push = |severity, topic, rule, subject, text: String| found.push(Finding { severity, topic, rule, subject, text });

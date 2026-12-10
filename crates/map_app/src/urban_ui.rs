@@ -12,7 +12,7 @@
 //! of an item and kept in a grid of small cells, so a frame only looks at
 //! the cells in view.
 
-use crate::app::App;
+use crate::app::{App, WorkContext};
 use crate::view::{Tool, ViewGeom};
 use eframe::egui::{self, Color32, Pos2, RichText, Shape, Stroke};
 use imbl::ordmap::DiffItem;
@@ -63,6 +63,9 @@ pub struct Preview {
     pub fill: urban::Fill,
     plan: Arc<UrbanPlan>,
     cache: RefCell<Cache>,
+    /// What it was laid out for: another map, board, year or layer makes it
+    /// stale.
+    context: WorkContext,
 }
 
 pub struct UrbanUi {
@@ -431,7 +434,7 @@ impl App {
         if mpp <= FAR_M_PER_PX {
             paint(&mut self.urban.cache.borrow_mut(), plan, r, painter, vg, mpp, self.doc.year, 1.0, selected);
         }
-        if let Some(p) = &self.urban.preview {
+        if let Some(p) = self.urban.preview.as_ref().filter(|p| p.context == self.work_context()) {
             // the preview shows at every zoom it was made at
             paint(&mut p.cache.borrow_mut(), &p.plan, r, painter, vg, mpp.min(FAR_M_PER_PX), None, 0.75, None);
             let ring: Vec<Pos2> = p.ring.iter().chain(p.ring.first()).filter_map(|q| vg.to_screen(*q)).collect();
@@ -591,7 +594,10 @@ impl App {
 
     pub fn delete_urban(&mut self) {
         let Some(r) = self.urban.selected else { return };
-        if self.edit("删除城市要素", |d| if d.urban_mut().remove(r) { Ok(()) } else { Err("要素不存在".to_string()) }).is_some() {
+        if self.edit("删除城市要素", |d| {
+            let year = d.year;
+            if d.urban_mut().retire(r, year) { Ok(()) } else { Err("要素不存在".to_string()) }
+        }).is_some() {
             self.urban.selected = None;
         }
     }
@@ -638,7 +644,7 @@ impl App {
         spec.limit = self.fill_limit();
         let mut existing = self.doc.urban().clone();
         if self.urban.replace {
-            existing.clear_inside(&ring, self.doc.radius(), true);
+            existing.clear_inside(&ring, self.doc.radius(), true, self.doc.year);
         }
         let t = std::time::Instant::now();
         match urban::fill(&ring, self.doc.radius(), &spec, Some(&existing)) {
@@ -655,20 +661,29 @@ impl App {
                 }
                 let st = fill.stats;
                 self.set_status(crate::trf!("预览：{} 条街道、{} 个街区、{} 栋建筑，约 {} 人、{} 个岗位（{} ms）。在选项栏中应用或放弃", st.streets, st.blocks, st.buildings, st.people.round(), st.jobs.round(), t.elapsed().as_millis()), false);
-                self.urban.preview = Some(Preview { ring, fill, plan: Arc::new(plan), cache: RefCell::default() });
+                self.urban.preview = Some(Preview { ring, fill, plan: Arc::new(plan), cache: RefCell::default(), context: self.work_context() });
             }
             Err(e) => self.set_status(crate::trf!("圈选生成：{e}"), true),
         }
     }
 
     pub fn apply_preview(&mut self) {
+        // laid out for another map, year, layer or board: laid out again and
+        // shown first
+        if self.urban.preview.as_ref().is_some_and(|p| p.context != self.work_context()) {
+            let ring = self.urban.preview.take().map(|p| p.ring).unwrap_or_default();
+            self.preview_town(ring);
+            self.set_status(crate::i18n::tr("地图、年份、分区层或画板已改变：已按现在的状态重新预览，确认后再应用"), true);
+            return;
+        }
         let Some(p) = self.urban.preview.take() else { return };
         let (ring, replace, r) = (p.ring.clone(), self.urban.replace, self.doc.radius());
         let n = p.fill.len();
         let people = p.fill.stats.people;
         if self.edit("圈选生成街区", |d| {
             if replace {
-                d.urban_mut().clear_inside(&ring, r, true);
+                let year = d.year;
+                d.urban_mut().clear_inside(&ring, r, true, year);
             }
             d.apply_fill(p.fill);
             Ok(())

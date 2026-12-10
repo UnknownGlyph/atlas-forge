@@ -55,6 +55,11 @@ pub struct Plan {
     pub units: Vec<Vec<Part>>,
     /// Each unit's area (km²).
     pub areas: Vec<f64>,
+    /// Each unit's grid cells as they are, not cut to the country: what is
+    /// drawn (empty near the poles, where the cut pieces are drawn). Their
+    /// lines cross coasts and borders; the cut pieces would run along them,
+    /// which the boolean operations of drawing do not always survive.
+    pub draw: Vec<Vec<Part>>,
 }
 
 #[derive(PartialEq)]
@@ -426,10 +431,25 @@ impl Document {
         let region = region.0.iter().fold(geo::MultiPolygon::<f64>::new(vec![]), |acc, p| acc.union(&geo::MultiPolygon::new(vec![p.clone()])));
         let mut units = Vec::new();
         let mut areas = Vec::new();
+        let mut draw = Vec::new();
+        let polar = bb[1] < -80.0 || bb[3] > 80.0;
         for outline in crate::trace::grid_regions(w, h, n, |index| Some(label[index])) {
             let rings: Vec<Vec<P2>> = outline.into_iter()
                 .map(|ring| ring.into_iter().map(|(x, y)| [x0 + x as f64 * cs, y1 - y as f64 * cs]).collect())
                 .collect();
+            if polar {
+                draw.push(vec![]);
+            } else {
+                let ring = |ls: &geo::LineString<f64>| -> Vec<LonLat> {
+                    let mut v: Vec<LonLat> = ls.coords().map(|c| LonLat::new(c.x, c.y)).collect();
+                    v.dedup();
+                    if v.len() > 1 && v.first() == v.last() {
+                        v.pop();
+                    }
+                    v
+                };
+                draw.push(to_geo(&rings).0.iter().map(|p| Part { outer: ring(p.exterior()), holes: p.interiors().iter().map(ring).filter(|h| h.len() >= 3).collect() }).filter(|p| p.outer.len() >= 3).collect());
+            }
             let cut = to_geo(&rings).intersection(&region);
             let mut parts: Vec<Part> = Vec::new();
             let mut km2 = 0.0;
@@ -511,7 +531,7 @@ impl Document {
             units.push(parts);
             areas.push(km2);
         }
-        Ok(Plan { target: e, units, areas })
+        Ok(Plan { target: e, units, areas, draw })
     }
 
     /// Whether two faces have had the same history in every layer and as
@@ -574,24 +594,47 @@ impl Document {
             }
             ents.push(id);
         }
-        // larger pieces first, so a unit inside another wins its ground
-        let mut order: Vec<(usize, &Part)> = plan.units.iter().enumerate().flat_map(|(k, ps)| ps.iter().map(move |p| (k, p))).collect();
-        order.sort_by(|a, b| {
-            let ar = |r: &Vec<LonLat>| geom::signed_area(&r.iter().map(|p| [p.lon, p.lat]).collect::<Vec<_>>()).abs();
-            ar(&b.1.outer).total_cmp(&ar(&a.1.outer))
-        });
-        for (k, part) in order {
+        // each unit drawn as its grid cells, taking only the land the
+        // country holds itself (the sea, lakes, enclaves and other
+        // countries stay as they are): those lines cross coasts and borders
+        // cleanly. Should that fail, the unit's pieces cut to the country
+        // are drawn instead, holes and all, as before.
+        let refused = |err: String| format!("这个方案无法应用（{err}）；可以换一个方案或改变单位数");
+        for k in 0..plan.units.len() {
             if k == 0 && !spec.provinces {
                 continue;
             }
-            // with its holes: a lake or an enclave inside stays as it is
-            let intent = if spec.provinces {
-                DrawIntent::Subdivide { parent: e, child: ents[k] }
-            } else {
-                DrawIntent::Take(ents[k])
-            };
-            let (next, _) = overlay::apply_with_holes(self, &part.outer, &part.holes, intent).map_err(|err| format!("这个方案无法应用（{err}）；可以换一个方案或改变单位数"))?;
-            *self = next;
+            let mut cells = self.clone();
+            let mut drawn = !plan.draw.get(k).is_none_or(|d| d.is_empty());
+            for part in plan.draw.get(k).into_iter().flatten() {
+                match overlay::apply_with_holes(&cells, &part.outer, &part.holes, DrawIntent::Subdivide { parent: e, child: ents[k] }) {
+                    Ok((next, _)) => cells = next,
+                    Err(err) if err == overlay::NOTHING_CHANGES => {}
+                    Err(_) => {
+                        drawn = false;
+                        break;
+                    }
+                }
+            }
+            if drawn {
+                *self = cells;
+                continue;
+            }
+            // larger pieces first, so a piece inside another wins its ground
+            let mut parts: Vec<&Part> = plan.units[k].iter().collect();
+            parts.sort_by(|a, b| {
+                let ar = |r: &Vec<LonLat>| geom::signed_area(&r.iter().map(|p| [p.lon, p.lat]).collect::<Vec<_>>()).abs();
+                ar(&b.outer).total_cmp(&ar(&a.outer))
+            });
+            for part in parts {
+                let intent = if spec.provinces {
+                    DrawIntent::Subdivide { parent: e, child: ents[k] }
+                } else {
+                    DrawIntent::Take(ents[k])
+                };
+                let (next, _) = overlay::apply_with_holes(self, &part.outer, &part.holes, intent).map_err(refused)?;
+                *self = next;
+            }
         }
         // provinces: whatever is left directly with the country goes to its neighbouring unit
         if spec.provinces {

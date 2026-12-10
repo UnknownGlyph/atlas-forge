@@ -224,3 +224,36 @@ fn group_center_unwraps_a_selection_crossing_the_date_line() {
         land_group_center([point(166.0, 8.0), point(-174.0, 16.0), point(175.0, 20.0)]).unwrap();
     assert_eq!(pivot, point(176.0, 14.0));
 }
+
+#[test]
+fn a_town_plan_on_the_block_moves_whole_and_one_reaching_off_it_stops_the_move() {
+    use map_core::urban::{Building, Plot, PlotKind, Street, StreetClass, Use};
+    let (mut doc, [west, _, _, island]) = map();
+    let street = doc.urban_mut().add_street(Street { name: "长街".into(), ..Street::new(vec![point(1.0, 1.0), point(1.01, 1.0), point(1.02, 1.01)], StreetClass::Avenue) });
+    let plot = doc.urban_mut().add_plot(Plot { holes: vec![ring(1.003, 1.003, 1.004, 1.004)], ..Plot::new(ring(1.0, 1.0, 1.01, 1.01), PlotKind::Park) });
+    let house = doc.urban_mut().add_building(Building::new(ring(1.005, 1.005, 1.006, 1.006), 3, Use::Housing));
+    let far = doc.urban_mut().add_building(Building::new(ring(30.0, 5.0, 30.001, 5.001), 2, Use::Housing));
+    let width = doc.urban().streets[&street].width;
+    doc.translate_land(&[west], GeoOffset { lon: -3.0, lat: -13.0 }).unwrap();
+    let plan = doc.urban();
+    let near = |a: LonLat, b: LonLat| (a.lon - b.lon).abs() < 1e-9 && (a.lat - b.lat).abs() < 1e-9;
+    assert!(near(plan.streets[&street].pts[0], point(-2.0, -12.0)));
+    assert_eq!(plan.streets[&street].width, width, "widths stay in metres");
+    assert!(near(plan.plots[&plot].holes[0][0], point(-1.997, -11.997)));
+    assert!(near(plan.buildings[&house].ring[0], point(-1.995, -11.995)));
+    assert_eq!(plan.buildings[&far].ring[0], point(30.0, 5.0), "on the island, not selected");
+    assert!(plan.buildings.values().all(|b| doc.topo.faces[&doc.topo.face_at(b.ring[0])].kind == FaceKind::Land));
+    // a road from the block over the water to the island
+    let (mut doc, [west, _, _, island2]) = map();
+    assert_eq!(island, island2);
+    doc.urban_mut().add_street(Street::new(vec![point(15.0, 5.0), point(26.0, 5.0)], StreetClass::Street));
+    let before = doc.clone();
+    let err = doc.translate_land(&[west], GeoOffset { lon: -3.0, lat: 0.0 }).unwrap_err();
+    assert!(err.contains("街道") && err.contains("未选中的陆块"), "{err}");
+    assert_eq!(doc.urban(), before.urban());
+    assert_eq!(doc.topo.faces.len(), before.topo.faces.len());
+    // both selected: it moves
+    doc.translate_land(&[west, island], GeoOffset { lon: -3.0, lat: 0.0 }).unwrap();
+    let p = doc.urban().streets.values().next().unwrap().pts[1];
+    assert!((p.lon - 23.0).abs() < 1e-9 && (p.lat - 5.0).abs() < 1e-9);
+}

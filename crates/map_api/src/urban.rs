@@ -175,11 +175,12 @@ pub(crate) fn edit(d: &mut Document, op: &str, args: &Value, ctx: &Context) -> R
             let replace = args.get("replace").and_then(Value::as_bool).unwrap_or(true);
             let mut existing = d.urban().clone();
             if replace {
-                existing.clear_inside(&ring, r, true);
+                existing.clear_inside(&ring, r, true, ctx.year);
             }
             let fill = urban::fill(&ring, r, &spec, Some(&existing)).map_err(ApiError::BadRequest)?;
             let st = fill.stats;
-            let removed = if replace { d.urban_mut().clear_inside(&ring, r, true) } else { 0 };
+            let year = ctx.year;
+            let removed = if replace { d.urban_mut().clear_inside(&ring, r, true, year) } else { 0 };
             d.apply_fill(fill);
             // the residents, as the population of the one city inside
             let cities = cities_inside(d, &ring);
@@ -195,7 +196,8 @@ pub(crate) fn edit(d: &mut Document, op: &str, args: &Value, ctx: &Context) -> R
         "edit.remove_urban" => {
             let ring = guard::points(args, "polygon")?;
             let keep = args.get("keep_streets").and_then(Value::as_bool).unwrap_or(false);
-            let n = d.urban_mut().clear_inside(&ring, r, keep);
+            let year = ctx.year;
+            let n = d.urban_mut().clear_inside(&ring, r, keep, year);
             (json!({"removed": n}), format!("移除 {n} 个城市要素"))
         }
         _ => return Ok(None),
@@ -212,7 +214,7 @@ pub(crate) fn stats(s: &Session, args: &Value, ctx: &Context) -> crate::ApiResul
             let ring = guard::points(args, "polygon")?;
             let mut inside = d.urban().clone();
             let mut outside = inside.clone();
-            outside.clear_inside(&ring, r, false);
+            outside.clear_inside(&ring, r, false, None);
             // what is inside: everything less what is left outside
             for id in outside.streets.keys() {
                 inside.streets.remove(id);

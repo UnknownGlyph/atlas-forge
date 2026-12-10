@@ -21,6 +21,9 @@ use geo::BooleanOps;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Instant;
 
+/// The refusal of a polygon that changes nothing.
+pub const NOTHING_CHANGES: &str = "这个多边形不会改变任何陆地";
+
 /// What a drawn polygon means where it overlaps existing land.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DrawIntent {
@@ -307,7 +310,7 @@ fn emit(
     rep.taken = taken.into_iter().collect();
     rep.taken.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     if rep.added_km2 <= 0.0 && rep.carved_km2 <= 0.0 && rep.taken.is_empty() {
-        return Err("这个多边形不会改变任何陆地".into());
+        return Err(NOTHING_CHANGES.into());
     }
     Ok((out, changed))
 }
@@ -428,7 +431,7 @@ fn emit_explicit(doc: &Document, faces: &[FaceId], prep: &Prepared, intent: Draw
     rep.taken = taken.into_iter().collect();
     rep.taken.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap());
     if rep.added_km2 <= 0.0 && rep.carved_km2 <= 0.0 && rep.taken.is_empty() {
-        return Err("这个多边形不会改变任何陆地".into());
+        return Err(NOTHING_CHANGES.into());
     }
     Ok((out, water, overlapped))
 }

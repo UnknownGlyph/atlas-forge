@@ -198,6 +198,30 @@ fn a_town_is_laid_out_in_an_outline_with_its_residents() {
 }
 
 #[test]
+fn removing_city_items_in_a_year_keeps_the_years_before() {
+    let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
+    call(&mut s, "edit_draw_land", json!({"polygon": [[0, 0], [1, 0], [1, 1], [0, 1]], "outline": "straight"}));
+    let house = json!([[0.5101, 0.5101], [0.5103, 0.5101], [0.5103, 0.5102], [0.5101, 0.5102]]);
+    call(&mut s, "edit_add_building", json!({"polygon": house, "year": 1700}));
+    call(&mut s, "edit_add_building", json!({"polygon": [[0.5201, 0.5101], [0.5203, 0.5101], [0.5203, 0.5102], [0.5201, 0.5102]], "year": 1850}));
+    let count = |s: &mut Session, year: i32| call(s, "urban_stats", json!({"year": year}))["result"]["stats"]["buildings"].as_u64().unwrap();
+    assert_eq!((count(&mut s, 1750), count(&mut s, 1800), count(&mut s, 1900)), (1, 1, 2));
+    // taken away in 1800: the house stands until 1799, the one planned for 1850 is gone
+    let r = call(&mut s, "edit_remove_urban", json!({"polygon": [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]], "year": 1800}));
+    assert_eq!(r["result"]["result"]["removed"], 2, "{r}");
+    assert_eq!((count(&mut s, 1750), count(&mut s, 1800), count(&mut s, 1900)), (1, 0, 0));
+    // a new town laid over it in 1800: the house still stands in 1750
+    call(&mut s, "edit_fill_town", json!({"polygon": [[0.505, 0.505], [0.515, 0.505], [0.515, 0.515], [0.505, 0.515]], "seed": 3, "year": 1800}));
+    assert_eq!(count(&mut s, 1750), 1);
+    assert!(count(&mut s, 1800) > 50);
+    // and so after saving and reading back
+    let back = map_io::project::from_bytes(&map_io::project::to_bytes(s.doc()).unwrap()).unwrap();
+    let years = |y: i32| back.urban().buildings.values().filter(|b| map_core::symbol::in_years(b.from, b.until, Some(y))).count();
+    assert_eq!(years(1750), 1);
+    assert_eq!(years(1800) as u64, count(&mut s, 1800));
+}
+
+#[test]
 fn a_circled_area_is_recognised_and_filled_with_its_figures() {
     let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
     call(&mut s, "edit_draw_land", json!({"polygon": [[0, 0], [4, 0], [4, 4], [0, 4]], "outline": "straight"}));

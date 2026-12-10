@@ -329,6 +329,35 @@ impl UrbanPlan {
             UrbanRef::Building(id) => self.buildings.remove(&id).is_some(),
         }
     }
+
+    /// Takes an item away from `year` on, leaving its past as it was: one
+    /// there before `year` now ends the year before; one that begins in
+    /// `year` or later goes; one already gone by then stays as it is. With
+    /// no year selected (every year at once) it goes. Whether anything
+    /// changed.
+    pub fn retire(&mut self, r: UrbanRef, year: Option<i32>) -> bool {
+        fn cut(from: Option<i32>, until: &mut Option<i32>, year: Option<i32>) -> Retire {
+            match year {
+                None => Retire::Remove,
+                Some(y) if until.is_some_and(|t| t < y) => Retire::Keep,
+                Some(y) if from.is_some_and(|f| f >= y) => Retire::Remove,
+                Some(y) => {
+                    *until = Some(y - 1);
+                    Retire::Ended
+                }
+            }
+        }
+        let how = match r {
+            UrbanRef::Street(id) => self.streets.get_mut(&id).map(|x| cut(x.from, &mut x.until, year)),
+            UrbanRef::Plot(id) => self.plots.get_mut(&id).map(|x| cut(x.from, &mut x.until, year)),
+            UrbanRef::Building(id) => self.buildings.get_mut(&id).map(|x| cut(x.from, &mut x.until, year)),
+        };
+        match how {
+            Some(Retire::Remove) => self.remove(r),
+            Some(Retire::Ended) => true,
+            Some(Retire::Keep) | None => false,
+        }
+    }
     pub fn contains(&self, r: UrbanRef) -> bool {
         match r {
             UrbanRef::Street(id) => self.streets.contains_key(&id),
@@ -416,9 +445,11 @@ impl UrbanPlan {
             .map(|(id, _)| UrbanRef::Plot(*id))
     }
 
-    /// Takes away the plots and buildings with their middle inside `ring`
-    /// (and the streets too, unless `keep_streets`); returns how many.
-    pub fn clear_inside(&mut self, ring: &[LonLat], radius_km: f64, keep_streets: bool) -> usize {
+    /// Takes away, from `year` on (see [`UrbanPlan::retire`]), the plots
+    /// and buildings with their middle inside `ring` (and the streets wholly
+    /// inside too, unless `keep_streets`); returns how many were taken away
+    /// or ended.
+    pub fn clear_inside(&mut self, ring: &[LonLat], radius_km: f64, keep_streets: bool, year: Option<i32>) -> usize {
         let pl = Plane::around(ring, radius_km);
         let outline: Vec<P2> = ring.iter().map(|p| pl.to_m(*p)).collect();
         let mid_inside = |pts: &[LonLat]| {
@@ -426,25 +457,21 @@ impl UrbanPlan {
             let c = [m.iter().map(|q| q[0]).sum::<f64>() / m.len() as f64, m.iter().map(|q| q[1]).sum::<f64>() / m.len() as f64];
             geom::point_in_poly(c, &outline)
         };
-        let before = self.len();
-        let plots: Vec<UrbanId> = self.plots.iter().filter(|(_, p)| mid_inside(&p.ring)).map(|(id, _)| *id).collect();
-        let buildings: Vec<UrbanId> = self.buildings.iter().filter(|(_, b)| mid_inside(&b.ring)).map(|(id, _)| *id).collect();
-        let streets: Vec<UrbanId> = if keep_streets {
-            vec![]
-        } else {
-            self.streets.iter().filter(|(_, s)| s.pts.iter().all(|p| geom::point_in_poly(pl.to_m(*p), &outline))).map(|(id, _)| *id).collect()
-        };
-        for id in plots {
-            self.plots.remove(&id);
+        let mut gone: Vec<UrbanRef> = Vec::new();
+        gone.extend(self.plots.iter().filter(|(_, p)| mid_inside(&p.ring)).map(|(id, _)| UrbanRef::Plot(*id)));
+        gone.extend(self.buildings.iter().filter(|(_, b)| mid_inside(&b.ring)).map(|(id, _)| UrbanRef::Building(*id)));
+        if !keep_streets {
+            gone.extend(self.streets.iter().filter(|(_, s)| s.pts.iter().all(|p| geom::point_in_poly(pl.to_m(*p), &outline))).map(|(id, _)| UrbanRef::Street(*id)));
         }
-        for id in buildings {
-            self.buildings.remove(&id);
-        }
-        for id in streets {
-            self.streets.remove(&id);
-        }
-        before - self.len()
+        gone.into_iter().filter(|r| self.retire(*r, year)).count()
     }
+}
+
+/// What taking an item away from a year does to it.
+enum Retire {
+    Keep,
+    Ended,
+    Remove,
 }
 
 /// A town's figures.
@@ -1323,9 +1350,37 @@ mod tests {
         let mid: Vec<P2> = b.ring.iter().map(|p| pl.to_m(*p)).collect();
         let c = pl.to_ll([mid.iter().map(|q| q[0]).sum::<f64>() / mid.len() as f64, mid.iter().map(|q| q[1]).sum::<f64>() / mid.len() as f64]);
         assert!(matches!(d.urban().hit(c, R, 1.0, None), Some(UrbanRef::Building(_))));
-        let gone = d.urban_mut().clear_inside(&square(0.0, 0.0, 1000.0), R, false);
+        let gone = d.urban_mut().clear_inside(&square(0.0, 0.0, 1000.0), R, false, None);
         assert_eq!(gone, n);
         assert!(d.urban().is_empty());
+    }
+
+    #[test]
+    fn taking_away_from_a_year_leaves_the_years_before() {
+        let mut plan = UrbanPlan::default();
+        let built = |from: Option<i32>, until: Option<i32>| Building { from, until, ..Building::new(square(0.0, 0.0, 10.0), 2, Use::Housing) };
+        let old = plan.add_building(built(Some(1700), None));
+        let planned = plan.add_building(built(Some(1850), None));
+        let gone = plan.add_building(built(Some(1600), Some(1720)));
+        let always = plan.add_building(built(None, None));
+        let far = plan.add_building(Building { from: Some(1700), ..Building::new(square(1.0, 1.0, 10.0), 2, Use::Housing) });
+        let count = |plan: &UrbanPlan, y: i32| plan.buildings.values().filter(|b| in_years(b.from, b.until, Some(y))).count();
+        assert_eq!((count(&plan, 1750), count(&plan, 1800), count(&plan, 1900)), (3, 3, 4));
+        // cleared in 1800: what stood before ends in 1799, what was to come goes
+        let n = plan.clear_inside(&square(0.0, 0.0, 500.0), R, false, Some(1800));
+        assert_eq!(n, 3, "the old one and the timeless one end, the planned one goes");
+        assert_eq!(plan.buildings[&old].until, Some(1799));
+        assert_eq!(plan.buildings[&always].until, Some(1799));
+        assert!(!plan.buildings.contains_key(&planned));
+        assert_eq!(plan.buildings[&gone].until, Some(1720), "already gone by then");
+        assert_eq!(plan.buildings[&far].until, None, "outside");
+        assert_eq!((count(&plan, 1750), count(&plan, 1800), count(&plan, 1900)), (3, 1, 1));
+        // one item in its first year goes; with no year, everything inside goes
+        assert!(plan.retire(UrbanRef::Building(far), Some(1700)));
+        assert!(!plan.buildings.contains_key(&far));
+        assert!(!plan.retire(UrbanRef::Building(gone), Some(1800)), "nothing to do");
+        plan.clear_inside(&square(0.0, 0.0, 500.0), R, false, None);
+        assert!(plan.buildings.is_empty());
     }
 
     #[test]
