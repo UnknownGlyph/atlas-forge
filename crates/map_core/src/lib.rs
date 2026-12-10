@@ -59,6 +59,7 @@ pub mod underlay;
 pub mod urban;
 pub mod lasso;
 pub mod erosion;
+pub mod plausibility;
 pub mod worldgen;
 pub mod environment;
 pub mod visualization;

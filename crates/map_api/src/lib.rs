@@ -293,7 +293,7 @@ pub fn capabilities() -> Value {
             op("entity.neighbours", "一个单位在所给年份与层的邻居（同一级）、与每个邻居的共同边界长度，以及海岸线与无主边界的长度。", json!({"id": "实体 id", "code": "或编号", "name": "或名称"}), "{neighbours: [{id, name, border_km, share}], coast_km, perimeter_km}"),
             op("entity.outline", "一个单位领土的简化轮廓（大块在前，经纬度），以及面积和一个必在其内的点。", json!({"id": "实体 id", "code": "或编号", "name": "或名称", "max_points": "可选，轮廓点数上限（默认 160）"}), "{outlines: [{area_km2, outline}], inside_point}"),
             op("world.adjacency", "所给年份各顶层单位两两之间的共同边界长度（地图的邻接关系）。", json!({}), "{pairs: [{a, b, border_km}]}"),
-            op("checks.run", "检查：拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段。", json!({}), "对象"),
+            op("checks.run", "检查：拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段，以及世界的合理性（plausibility：城市位置、人口与城市规模、人均经济总量、城市与气候是否相称，按 conflict、doubt、note 从重到轻，每条写出地球上的常见范围）。", json!({}), "对象"),
             op("urban.stats", "城市平面（街道、地块、建筑）在所给年份的数字：街道条数与长度、街区数、建筑数、占地与建筑面积，以及按建筑面积估算的居民与岗位；给 polygon 时只算其中的部分。", json!({"polygon": "可选，[[经度, 纬度], …]"}), "{stats, items}"),
             op("area.survey", "圈出的范围里有什么：面积、陆地比例、归属、城市、河流、城市平面要素、地形高度，以及适合生成什么（town、islands、settlements、lake、wilds，最合适的在前）。", json!({"polygon": "[[经度, 纬度], …]"}), "{area_km2, land_share, owners, cities, suggestions, …}"),
             op("preview.render", "按所给年份与层渲染预览图（PNG、SVG 或 PDF）到文件，并返回图中各国、城市与符号的像素位置，使图像与对象 id 对应。", json!({"path": "输出文件（.png、.svg 或 .pdf）", "width": "可选，默认 1200", "height": "可选，默认 700", "focus": "可选：{entity: id}（或 {code}、{name}）或 {bounds: [西经, 南纬, 东经, 北纬]}", "layout": "可选，已保存的版式名称", "title": "可选", "legend": "可选，默认 true", "labels": "可选，默认 true"}), "{path, width, height, objects, legend}")

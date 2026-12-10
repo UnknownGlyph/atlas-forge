@@ -448,5 +448,27 @@ pub fn checks(s: &Session, ctx: &Context) -> ApiResult {
         "lifespan_conflicts": conflicts,
         "unowned_land": {"pieces": unowned.len(), "area_km2": round(unowned.iter().map(|f| d.topo.face_area(*f, r)).sum())},
         "missing_values": missing,
+        "plausibility": plausibility(&d),
     }))
+}
+
+/// The plausibility check of the world in the request's year: rules of
+/// thumb on places, people, output and climate, the worst first.
+fn plausibility(d: &Document) -> Value {
+    let r = map_core::plausibility::check(d);
+    json!({
+        "summary": r.summary(),
+        "countries": r.countries,
+        "cities": r.cities,
+        "with_population": r.populated,
+        "with_gdp": r.with_gdp,
+        "climate_checked": r.climate,
+        "findings": r.findings.iter().map(|f| json!({
+            "severity": f.severity.key(),
+            "topic": f.topic.key(),
+            "rule": f.rule,
+            "entity": ent(d, f.subject),
+            "text": f.text,
+        })).collect::<Vec<_>>(),
+    })
 }

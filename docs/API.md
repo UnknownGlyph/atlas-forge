@@ -68,7 +68,7 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `changes.between` | 两年之间：各实体面积增减、领土转移（从谁到谁、多少）、陆变水与水变陆的面积 |
 | `stats.table` | 该年各存续实体的面积与字段值，每个值注明来源（`recorded:1900`、`interpolated:1900-1950`、`derived:borders-1900` 等） |
 | `features.list` | 河流、线路（含长度）、符号、斜线区域、地图文字，及在该年是否显示（计入所在图层的显隐）；`layer` 为所在图层的名称，`style` 为所用命名样式的名称，没有时为 null |
-| `checks.run` | 拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段 |
+| `checks.run` | 拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段；`plausibility` 为世界的合理性检查（见下） |
 | `entity.neighbours` | 该年与之接壤的单位，按共同边界长度排序：边界公里数、占周长比例；另给海岸线长度、与无主陆地的边界长度和总周长 |
 | `entity.outline` | 该年领土的简化轮廓（Douglas–Peucker，`max_points` 默认 160，上限 2000）：每块的点列、面积，以及一个保证在陆地内部的点 `inside_point`，供规划划地、分裂或放置城市 |
 | `world.adjacency` | 该年所有接壤单位对及边界长度，供配色、联盟或战线规划 |
@@ -111,6 +111,20 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 |---|---|
 | `area.survey` | 只读：`polygon` 里有什么。返回 `area_km2`、`land_share`、`coast`、`owners`（各归属占陆地的比例）、`cities`、`rivers`、`urban_items`、`height_m`（有地形时的平均与最高）和 `suggestions`（town、islands、settlements、lake、wilds，最合适的在前） |
 | `edit.fill_area` | 按 `kind`（省略时用 `suggestions` 的第一项）填充 `polygon`。town：在陆地部分生成城镇（参数同 `edit.fill_town`），居民写入其中唯一城市的 `population`，没有城市时新建一座。islands：在水域中生成岛屿，主岛超过 300 km² 时设港口城市。settlements：按海岸、河流、高度、纬度和离范围边缘的远近选址放置城镇，相隔约 `spacing_km`（默认 30，最多 80 座），总人口为陆地面积 × `density`（最好土地的人/km²，默认 40）× 土地条件，其中 `urban_share`（默认 0.15）按位序—规模分给各城镇并写入 `population`，`roads`（默认 true）时再用道路连接。lake：在陆地最宽处挖出湖泊。wilds：标出林地，有地形且平均高于 800 m 时为山地。`seed` 决定结果。返回生成的城市与人口（已有人口的城市不覆盖，给出原值）、新增陆地与水域面积、道路、总人口与所用假设 `notes` |
+
+### 合理性检查
+
+`checks.run` 的 `plausibility` 按地理、人口与经济的经验规律检查请求年份的世界。人口读字段 `population`（或 `pop`），经济总量读 `gdp`。返回 `summary`、参与检查的国家与城市数、有人口或经济数据的个数、`climate_checked`（有气候结果时才查气候），以及 `findings`：每条有 `severity`（`conflict` 矛盾、`doubt` 存疑、`note` 提示，从重到轻排列）、`topic`（place、people、economy、climate）、`rule`、`entity` 和写明地球上常见范围的 `text`。
+
+| 规则 | 内容 |
+|---|---|
+| `city_in_water`、`city_outside_country`、`capital_outside`、`no_capital` | 城市在水面上、在别国土地上，首都不在本国，有城市却没有首都 |
+| `negative`、`cities_exceed_country`、`urban_share`、`density` | 人口或经济总量为负，城市人口之和超过全国，九成以上住在城市，面积超过 5000 km² 而每 km² 超过 1500 人 |
+| `rank_size` | 有人口的城市不少于 6 座时，位序—规模指数不在 0.6–1.6 |
+| `output_per_head` | 至少 4 国有数据时，人均经济总量偏离中位数 40 倍以上（与单位无关） |
+| `polar_city`、`desert_city`、`polar_density` | 极地气候中超过 10 万人的城市，沙漠中超过百万人的城市，过半国土为苔原或冰原却每 km² 超过 20 人 |
+
+这些都是提示而非错误：架空世界可以有意与地球不同，`text` 说明了需要交代的地方。
 
 规划这些编辑时，先用 `entity.neighbours` 与 `world.adjacency` 了解相邻关系，用 `entity.outline` 的轮廓和 `inside_point` 选点，再用 `draft.changes` 核对影响。
 

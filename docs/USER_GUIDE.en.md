@@ -48,7 +48,7 @@ File → New world wizard…: planet radius, land share, continents, roughness, 
 
 ## 7. Layers and data
 
-Culture or religion layers beside the political one; share layers split a face between units by percentage. Data fields (population, …) change by year and drive thematic maps. CSV, GeoJSON and Shapefile import and export.
+Culture or religion layers beside the political one; share layers split a face between units by percentage. Data fields (population, …) change by year and drive thematic maps. CSV, GeoJSON and Shapefile import and export. **Tools → Plausibility check…** lists, worst first, what is hard to believe in the selected year: cities in the water or on another country's land, cities holding more people than their country, densities beyond any large country on Earth, city sizes far from the rank–size rule, output per person far from the median, and, once a climate has been run, large cities in polar cold or desert. Population is read from the field `population` (or `pop`), output from `gdp`; clicking a finding selects and zooms to its country or city. The findings themselves are written in Chinese.
 
 ## 8. Routes, roads and travel
 

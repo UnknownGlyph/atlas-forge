@@ -170,6 +170,7 @@ pub struct App {
     /// The city tool (see `urban_ui`).
     pub(crate) urban: crate::urban_ui::UrbanUi,
     pub(crate) lasso: crate::lasso_ui::LassoUi,
+    pub(crate) plausibility: crate::plausibility_ui::PlausibilityUi,
     /// Shapes drawn farther out than the metre scale are kept as curves.
     pub auto_curves: bool,
     /// Line style for drawn shapes, and its roughness (0-1).
@@ -476,6 +477,7 @@ impl App {
             bg_edit: None,
             urban: Default::default(),
             lasso: Default::default(),
+            plausibility: Default::default(),
             auto_curves: true,
             line_style: map_core::shape::LineStyle::Plain,
             roughness: 0.5,
@@ -1559,6 +1561,7 @@ impl App {
         self.focus_window(ctx);
         self.query_window(ctx);
         self.names_window(ctx);
+        self.plausibility_window(ctx);
         self.roads_window(ctx);
         self.geographic_guides_window(ctx);
         self.plugin_window(ctx);

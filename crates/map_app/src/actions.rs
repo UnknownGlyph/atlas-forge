@@ -90,6 +90,7 @@ pub enum Act {
     Environment,
     Visualizations,
     Climate,
+    Plausibility,
     StarChart,
     About,
     Events,
@@ -246,6 +247,7 @@ fn table_with(translate: bool) -> Vec<Action> {
         a(Act::LandScale, Menu::Tools, "整体缩放陆块", None, "Shift+单击选择多个大陆或岛屿，绕同一个中心成组等比缩放。"),
         a(Act::Assistant, Menu::Tools, "AI 助手…", None, "把任务交给语言模型（Gemini 或 DeepSeek）：它查看地图并修改一份草稿，看过前后对比再决定是否采用。"),
         a(Act::Climate, Menu::Tools, "行星环境与气候…", None, "根据恒星、行星与地图地理计算逐月气候参考图。"),
+        a(Act::Plausibility, Menu::Tools, "合理性检查…", None, "按地理、人口与经济的经验规律检查世界：城市的位置、人口与城市规模、人均经济总量、城市与气候是否相称；每条写出地球上的常见范围。"),
         a(Act::Plugins, Menu::Tools, "本地插件…", None, "打开插件清单，预览命令对地图草稿的修改。"),
         a(Act::WorldBook, Menu::View, "世界资料库…", None, "浏览文档、事件、画板及其关联。"),
         a(Act::Worldview, Menu::View, "世界观设定…", None, "管理自定义实体类型、关系、数值规则和模板。"),
@@ -597,6 +599,7 @@ impl App {
             Act::Environment => self.open_environment(),
             Act::Visualizations => self.open_visualizations(),
             Act::Climate => self.climate_open(),
+            Act::Plausibility => self.plausibility_open(),
             Act::Events => self.events_open = true,
         }
     }

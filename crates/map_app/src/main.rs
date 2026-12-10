@@ -10,6 +10,7 @@ mod climate_ui;
 mod close_view;
 mod urban_ui;
 mod lasso_ui;
+mod plausibility_ui;
 mod annotation_ui;
 mod area_ui;
 mod app;

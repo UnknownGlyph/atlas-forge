@@ -98,6 +98,14 @@ fn answers_agree_with_each_other() {
     let chk = ok(&s, json!({"op": "checks.run", "context": {"year": 1600}}));
     assert_eq!(chk["topology"], "ok");
     assert!(chk["lifespan_conflicts"].as_array().unwrap().is_empty());
+    // and its figures are checked for plausibility
+    let pl = &chk["plausibility"];
+    println!("{}", pl["summary"]);
+    for f in pl["findings"].as_array().unwrap() {
+        println!("  {} {} {}", f["severity"], f["rule"], f["text"]);
+    }
+    assert_eq!(pl["countries"], list["count"]);
+    assert!(pl["with_population"].as_u64().unwrap() > 0);
 }
 
 #[test]
