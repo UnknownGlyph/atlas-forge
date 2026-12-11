@@ -42,6 +42,9 @@ pub enum Tool {
     Urban,
     /// An outline recognised and filled with what suits it (see `lasso_ui`).
     Lasso,
+    /// One brush for everything: each stroke read from where it lies (see
+    /// `sketch_ui`).
+    Sketch,
 }
 
 impl Tool {
@@ -50,8 +53,9 @@ impl Tool {
         matches!(self, Tool::Split | Tool::Redraw)
     }
 
-    pub const ALL: [Tool; 19] = [
+    pub const ALL: [Tool; 20] = [
         Tool::Select,
+        Tool::Sketch,
         Tool::DrawLand,
         Tool::DrawLake,
         Tool::Split,
@@ -107,6 +111,7 @@ impl Tool {
             Tool::Eyedropper => Key::I,
             Tool::Urban => Key::U,
             Tool::Lasso => Key::O,
+            Tool::Sketch => Key::N,
         }
     }
 
@@ -142,6 +147,7 @@ impl Tool {
             Tool::Eyedropper => "吸管  I",
             Tool::Urban => "城市街区  U",
             Tool::Lasso => "所圈即生成  O",
+            Tool::Sketch => "速写画笔  N",
         }
     }
 
@@ -166,6 +172,7 @@ impl Tool {
             Tool::Eyedropper => "先用选择工具选中要修改的线路、区域、文字或符号，再用吸管单击作样板的要素：所选的同类要素换成它的外观；样板使用某个样式时，它们也使用这个样式。",
             Tool::Urban => "放大到街道尺度绘制城市：街道（单击加点，宽度以米计）、建筑（可整理成直角或三点画矩形）、地块（公园、广场、水面等），或圈出一片范围自动生成街道、街区与建筑并给出人口与岗位，预览后应用。点会吸附到已有街道与转角，接近直角时取直角，长度取整到米；Ctrl 临时关闭，Shift 约束 15° 方向。",
             Tool::Lasso => "圈出一片范围（像绘制陆地一样单击加点或拖动手绘，可吸附并沿边界描线），工具识别其中的陆地与水域、归属、城市、河流和高度，推荐适合生成的内容：城镇、岛屿、聚落与道路、湖泊、林地或山地；生成的城市带有人口数据。先在地图上预览，在工具面板中换一种、改参数或换种子，应用后可一步撤销。",
+            Tool::Sketch => "一支笔画出整个世界：在海上画一圈成陆地，从国家的海岸圈向海上扩大它，在陆地上画圈成新国家（一国境内为它的新地区，很小时为城镇街区）；从陆地画到水边成河流，横穿一国成新国界，连起两座城市成道路；点一下成城市。松手即画成，自动命名、配色，第一座城市成为首都；旁边的卡片说明这一笔被看作什么，可以一键改成别的，或撤销这一笔。",
             Tool::Label => "双击空白处添加地图文字；拖动国家标注到想要的位置（所有年份相同，始终显示，导出同样生效）；单击标注选中国家，在国家属性中旋转、缩放、隐藏或恢复自动。此工具下显示全部标注（含被避让和隐藏的）。",
         }
     }
@@ -204,6 +211,14 @@ pub struct ViewGeom {
     pub globe: GlobeCamera,
     projection: Option<GlobeProjection>,
     paper: Option<map_core::paper::Paper>,
+}
+
+#[cfg(test)]
+impl crate::app::App {
+    /// A flat view of the map in a window of 1200 × 800 pixels.
+    pub(crate) fn test_view(&self) -> ViewGeom {
+        ViewGeom::new(ViewKind::Flat, Rect::from_min_size(Pos2::ZERO, Vec2::new(1200.0, 800.0)), self.cam2d, self.globe)
+    }
 }
 
 impl ViewGeom {
@@ -721,10 +736,12 @@ impl App {
             self.draw_lasso(&painter, &vg);
             self.draw_urban_draft(&painter, &vg, hover_ll);
             self.draw_draft(&painter, &vg, hover_ll);
+            self.draw_sketch(&painter, &vg);
             self.draw_urban_measure(&painter, &vg, hover_ll);
             self.draw_measure(&painter, &vg, hover_ll);
             self.draw_underlay_marks(&painter, &vg);
         }
+        self.sketch_card(ui.ctx(), &vg);
         if self.prof.is_some() {
             eprintln!("OVERLAYS {} {:.2}", if vg.kind == ViewKind::Flat { "flat" } else { "globe" }, t_ov.elapsed().as_secs_f32() * 1000.0);
             if globe_moving {
@@ -840,6 +857,9 @@ impl App {
         };
         if self.tool == Tool::Align {
             return self.align_input(resp, vg, ll);
+        }
+        if self.tool == Tool::Sketch {
+            return self.sketch_input(resp, vg, ll);
         }
         if self.tool == Tool::Label {
             return self.label_input(resp, vg);
@@ -1018,7 +1038,7 @@ impl App {
                     self.end_pending();
                 }
             }
-            Tool::Align | Tool::Label | Tool::Symbol | Tool::Measure | Tool::Pen | Tool::Eyedropper => {}
+            Tool::Align | Tool::Label | Tool::Symbol | Tool::Measure | Tool::Pen | Tool::Eyedropper | Tool::Sketch => {}
             Tool::MergeFaces => {
                 if resp.clicked() {
                     let f = self.doc.topo.face_at(p);

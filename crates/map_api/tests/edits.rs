@@ -110,3 +110,41 @@ fn a_world_from_nothing() {
     assert!(d.entities.values().any(|x| x.name == "甲城" && x.pos.is_some()));
     assert!(s.original().topo.faces.len() == 1, "the world opened stays blank");
 }
+
+/// A world sketched stroke by stroke: each read from where it lies, named
+/// and coloured, and one stroke made again as one of its other readings.
+#[test]
+fn a_world_sketched() {
+    let mut s = Session::new(map_core::Document::new("新世界", 6371.0), "空白世界");
+    let ring = |x: f64, y: f64, r: f64| -> Vec<[f64; 2]> {
+        (0..16).map(|k| {
+            let a = k as f64 / 16.0 * std::f64::consts::TAU;
+            [x + r * a.cos(), y + r * a.sin()]
+        }).collect()
+    };
+    // a loop in the empty sea: land
+    let r = call(&mut s, "edit_sketch", json!({"points": ring(10.0, 10.0, 8.0), "closed": true}));
+    assert_eq!(r["result"]["result"]["made"], "land", "{r}");
+    // a loop on that land: a country, named
+    let r = call(&mut s, "edit_sketch", json!({"points": ring(10.0, 10.0, 4.0), "closed": true}));
+    let made = &r["result"]["result"];
+    assert_eq!(made["made"], "country", "{r}");
+    assert!(!made["name"].as_str().unwrap().is_empty());
+    let country = made["entity"].as_u64().unwrap();
+    // a dot in it: its capital
+    let r = call(&mut s, "edit_sketch", json!({"points": [[10.0, 10.0]]}));
+    assert_eq!(r["result"]["result"]["made"], "city", "{r}");
+    let city = r["result"]["result"]["entity"].as_u64().unwrap();
+    assert_eq!(s.doc().entities[&map_core::EntityId(country)].capital, Some(map_core::EntityId(city)));
+    // a line from inland to the sea: a river; asked as a road, a road
+    let line = json!([[9.0, 9.0], [14.0, 12.0], [25.0, 14.0]]);
+    let r = call(&mut s, "edit_sketch", json!({"points": line}));
+    assert_eq!(r["result"]["result"]["made"], "river", "{r}");
+    assert!(r["result"]["result"]["choices"].as_array().unwrap().iter().any(|c| c == "road"));
+    let r = call(&mut s, "edit_sketch", json!({"points": line, "as": "road"}));
+    assert_eq!(r["result"]["result"]["made"], "road", "{r}");
+    // a reading the stroke does not allow
+    let (text, err) = map_api::mcp::call(&mut s, "edit_sketch", &json!({"points": [[10.0, 10.0]], "as": "lake"}));
+    assert!(err && text.contains("不能画成"), "{text}");
+    s.doc().topo.validate().unwrap();
+}

@@ -97,13 +97,14 @@ impl Shelf {
         match self {
             Self::Full => &[
                 Tool::Select,
+                Tool::Sketch,
                 Tool::DrawLand,
                 Tool::Assign,
                 Tool::River,
                 Tool::City,
                 Tool::Label,
             ],
-            Self::Compact => &[Tool::Select, Tool::DrawLand, Tool::Assign],
+            Self::Compact => &[Tool::Select, Tool::Sketch, Tool::DrawLand],
             Self::Minimal => &[],
         }
     }
@@ -1265,7 +1266,7 @@ impl App {
         {
             return;
         }
-        let size = egui::vec2(372.0, 310.0);
+        let size = egui::vec2(372.0, 336.0);
         let at = map.center() - size * 0.5;
         let icon = self.studio_icon(ctx);
         egui::Area::new(egui::Id::unique("studio-welcome"))
@@ -1289,18 +1290,18 @@ impl App {
                     ui.label(RichText::new(tr("开始创作")).size(20.0).strong());
                 });
                 card.label(
-                    RichText::new(tr("这张地图还是空白的。选一种方式开始，每一步都可以撤销。"))
+                    RichText::new(tr("这张地图还是空白的。拿起速写画笔：在海上画一圈就是一块陆地，再在陆地上画圈、画线或点一下，国家、河流与城市会自动命名。每一笔都可以撤销。"))
                         .color(p.muted),
                 );
                 card.add_space(4.0);
                 let mut chosen = None;
                 for (act, title) in [
-                    (Act::Tool(Tool::DrawLand), "绘制第一块大陆"),
+                    (Act::Tool(Tool::Sketch), "用速写画笔开始"),
                     (Act::NewWorldWizard, "用新世界向导生成…"),
                     (Act::NewTestWorld, "打开伊瑟尔三国示例"),
                     (Act::Tutorial, "跟着创作教程学习…"),
                 ] {
-                    let first = act == Act::Tool(Tool::DrawLand);
+                    let first = act == Act::Tool(Tool::Sketch);
                     let button = if first {
                         egui::Button::new(RichText::new(tr(title)).color(p.on_accent).strong())
                             .fill(p.accent_fill)
@@ -1606,6 +1607,7 @@ impl App {
             (
                 "地形与水系",
                 &[
+                    Entry::Tool(Tool::Sketch),
                     Entry::Tool(Tool::DrawLand),
                     Entry::Tool(Tool::DrawLake),
                     Entry::Tool(Tool::River),
@@ -1879,12 +1881,16 @@ mod tests {
         assert!(Shelf::Minimal.labels().contains(&"绘制"));
         assert!(Shelf::Full.tools().contains(&Tool::Select));
         assert!(Shelf::Compact.tools().contains(&Tool::Select));
+        // the brush for everything is always one click away
+        assert!(Shelf::Full.tools().contains(&Tool::Sketch));
+        assert!(Shelf::Compact.tools().contains(&Tool::Sketch));
     }
 
     #[test]
     fn the_drawing_menu_offers_every_tool_but_select() {
         // keep in step with `studio_create`
         let listed = [
+            Tool::Sketch,
             Tool::DrawLand,
             Tool::DrawLake,
             Tool::River,

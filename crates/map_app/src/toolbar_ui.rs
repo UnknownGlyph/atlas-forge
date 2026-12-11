@@ -119,6 +119,16 @@ pub(crate) fn tool_icon(p: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
             p.line_segment([at(8.0, 8.5), at(12.0, 12.5)], thin);
             p.line_segment([at(12.0, 8.5), at(8.0, 12.5)], thin);
         }
+        Tool::Sketch => {
+            // a loose loop, and the pencil that drew it
+            let ring: Vec<Pos2> = (0..=22).map(|i| {
+                let t = 0.9 + i as f32 / 22.0 * std::f32::consts::TAU * 0.86;
+                at(8.0 + 5.2 * t.cos(), 12.0 + 4.2 * t.sin())
+            }).collect();
+            p.add(Shape::line(ring, line));
+            p.line_segment([at(17.5, 2.5), at(12.0, 8.0)], Stroke::new(3.0 * s, c));
+            p.add(Shape::convex_polygon(pts(&[(12.9, 8.9), (11.1, 7.1), (9.6, 10.4)]), c, Stroke::NONE));
+        }
         Tool::Align => {
             p.rect_stroke(rect_at(3.0, 5.0, 17.0, 15.0), 0.0, thin, egui::StrokeKind::Middle);
             p.circle_stroke(at(10.0, 10.0), 2.6 * s, line);
@@ -219,6 +229,9 @@ impl App {
                     ui.add(egui::Slider::new(&mut self.brush_px, 3.0..=150.0).suffix(" px")).on_hover_text(crate::i18n::tr("画笔半径；[ 与 ] 调整"));
                 }
                 ui.separator();
+            }
+            if tool == Tool::Sketch {
+                self.sketch_legend(ui);
             }
             if tool == Tool::Pen {
                 self.pen_options(ui);

@@ -170,6 +170,7 @@ pub struct App {
     /// The city tool (see `urban_ui`).
     pub(crate) urban: crate::urban_ui::UrbanUi,
     pub(crate) lasso: crate::lasso_ui::LassoUi,
+    pub(crate) sketch: crate::sketch_ui::SketchUi,
     pub(crate) plausibility: crate::plausibility_ui::PlausibilityUi,
     /// Shapes drawn farther out than the metre scale are kept as curves.
     pub auto_curves: bool,
@@ -477,6 +478,7 @@ impl App {
             bg_edit: None,
             urban: Default::default(),
             lasso: Default::default(),
+            sketch: Default::default(),
             plausibility: Default::default(),
             auto_curves: true,
             line_style: map_core::shape::LineStyle::Plain,
@@ -1171,6 +1173,7 @@ impl App {
 
     fn reset_tool_interaction(&mut self) {
         self.gestures = Default::default();
+        self.sketch.cancel();
         self.ul.cancel_alignment();
         self.clear_draft();
         self.redraw_preview = None;
@@ -1576,6 +1579,7 @@ impl App {
         self.names_window(ctx);
         self.plausibility_window(ctx);
         self.poll_lasso(ctx);
+        self.poll_sketch(ctx);
         self.poll_town(ctx);
         self.roads_window(ctx);
         self.geographic_guides_window(ctx);

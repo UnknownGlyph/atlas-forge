@@ -337,6 +337,32 @@ impl Session {
                 d = next;
                 (json!({"water_km2": rep.carved_km2.round()}), format!("{when}，挖出水域 {:.0} km²", rep.carved_km2))
             }
+            "edit.sketch" => {
+                use map_core::sketch::{self, Mark};
+                let pts = points(args, "points")?;
+                let closed = bool_arg(args, "closed")?.unwrap_or(false);
+                let mark = match (pts.len(), closed) {
+                    (0, _) => return Err(ApiError::BadRequest("points 至少需要一个点".into())),
+                    (1, _) => Mark::Point(pts[0]),
+                    (_, true) => Mark::Loop(pts),
+                    (_, false) => Mark::Line(pts),
+                };
+                // a line's end within this of a city starts or ends there
+                let near_km = args.get("near_km").and_then(Value::as_f64).unwrap_or(25.0).clamp(0.0, 2_000.0);
+                let near = (near_km / d.radius()).to_degrees();
+                let reading = sketch::read(&d, &mark, near).map_err(ApiError::BadRequest)?;
+                let keys: Vec<&str> = reading.choices.iter().map(|i| i.key()).collect();
+                let intent = match args.get("as").and_then(Value::as_str) {
+                    None => reading.choices[0],
+                    Some(k) => *reading.choices.iter().find(|i| i.key() == k).ok_or_else(|| ApiError::BadRequest(format!("这一笔不能画成“{k}”，可选：{}", keys.join("、"))))?,
+                };
+                let made = sketch::make(&d, &mark, intent).map_err(ApiError::Failed)?;
+                let why = reading.why.text(&d);
+                let result = json!({"made": intent.key(), "choices": keys, "why": why, "name": made.name,
+                    "km2": made.km2.round(), "entity": made.entity.map(|e| e.0), "line": made.line.map(|l| l.0)});
+                d = made.doc;
+                (result, format!("{when}，速写：{}", made.summary))
+            }
             "edit.add_river" => {
                 let pts = points(args, "points")?;
                 if pts.len() < 2 {

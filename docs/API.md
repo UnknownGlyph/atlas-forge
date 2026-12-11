@@ -90,6 +90,7 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `edit.set_theme` | `mode: political` 恢复政治配色；`mode: choropleth` 按字段 `field` 分级设色，`classes` 2–12，`method` 为 quantile 或 equal |
 | `edit.generate_world` | 只在空白世界中运行世界向导：`seed`、`countries`（≤400）、`continents`、`land`、`roughness`、`erosion`（河流侵蚀 0–1，默认 0.75）、`rivers`、`capitals`、命名风格 `style`（huaxia、western、nordic、desert、eastern、latin） |
 | `edit.delete` | 删除单位；仍有领土或下级时需 `force: true` |
+| `edit.sketch` | 速写：`points` 为一个点、一条线或一圈（`closed: true`），按落点判断用意并画成，与桌面的速写画笔相同。圈：海上为 `land`（或 `islands`），从某国海岸圈向海上为 `coast`，陆地上为 `country`、一国境内为 `province`、很小时为 `town`，另可 `lake`、`forest`、`settlements`；线：陆地到水边为 `river`，横穿一国为 `border`（较小一侧成为新国家），连起两座城市（端点在 `near_km` 内，默认 25）为 `road`；点：陆地上为 `city`（一国第一座城市成为首都）。新事物按当地风格命名、与邻国区分配色。返回 `made`、`choices`（这一笔还能画成的）、`why`、`name`、`km2`、`entity`、`line`；`as` 指定 `choices` 中的一种 |
 | `edit.draw_land`、`edit.draw_lake`、`edit.add_river` | `outline` 决定画出的形状：`natural`（默认）在给出的折线上加入自然的曲折，存为平滑边界或曲线；`smooth` 只把折线连成平滑曲线；`straight` 按原样保留折线。平滑边界在任何缩放下都画成曲线，只有放大到米级才看得出逐段的折线 |
 
 ### 城市平面

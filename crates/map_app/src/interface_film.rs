@@ -1215,3 +1215,104 @@ fn lasso_by_hand() {
     rig.app.on_exit();
     crate::shutdown::finish();
 }
+
+/// The sketch brush driven by hand in the studio, from a blank map: land
+/// from a loop in the sea, a country from a loop on it, its capital from a
+/// click, a river from a line to the coast and a new country from a line
+/// across it. Checks what each stroke became and writes pictures of it.
+///   ATLAS_FILM_OUT=<folder> cargo test --release -p map_app --bin atlas -- --ignored sketch_by_hand --nocapture
+#[test]
+#[ignore = "manual: needs a graphics device, writes pictures of the sketch brush"]
+fn sketch_by_hand() {
+    use crate::view::Tool;
+    use map_core::sketch::Intent;
+    use map_core::LonLat;
+    let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
+    std::fs::create_dir_all(&out).expect("the folder");
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs_file = dir.path().join("prefs.json");
+    let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ui_scale: POINTS, ..Default::default() };
+    map_io::prefs::save(&prefs_file, &prefs).expect("preferences");
+    unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
+    app.layout = Layout::Flat;
+    app.studio.foreground = true;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(0.5);
+    rig.load(map_core::Document::new("速写", 6371.0));
+    rig.view(-40.0, -25.0, 60.0, 45.0, false);
+    rig.idle(0.3);
+    rig.snap("sketch-00-blank");
+    rig.app.set_tool(Tool::Sketch);
+    rig.idle(0.3);
+    let ring = |x: f64, y: f64, rx: f64, ry: f64, wobble: f64| -> Vec<LonLat> {
+        (0..=40).map(|k| {
+            let a = k as f64 / 40.0 * std::f64::consts::TAU;
+            let w = 1.0 + wobble * (3.0 * a).sin();
+            LonLat::new(x + rx * w * a.cos(), y + ry * w * a.sin())
+        }).collect()
+    };
+    // a stroke by hand; a picture halfway when asked
+    let stroke = |rig: &mut Rig, pts: &[LonLat], halfway: Option<&str>| {
+        let path: Vec<egui::Pos2> = pts.iter().map(|q| rig.at(*q)).collect();
+        rig.move_to(path[0], 0.4);
+        rig.button(true);
+        for (i, p) in path.iter().enumerate().skip(1) {
+            for k in 1..=3 {
+                let q = path[i - 1] + (*p - path[i - 1]) * (k as f32 / 3.0);
+                rig.pointer = Some(q);
+                rig.step(vec![egui::Event::PointerMoved(q)]);
+            }
+            if let (Some(name), true) = (halfway, i == path.len() - 3) {
+                rig.snap(name);
+            }
+        }
+        rig.button(false);
+        rig.idle(0.2);
+        while rig.app.sketch.busy() {
+            rig.idle(0.1);
+        }
+        rig.idle(0.3);
+    };
+    let tap = |rig: &mut Rig, at: LonLat| {
+        rig.click(rig.at(at), 0.4);
+        while rig.app.sketch.busy() {
+            rig.idle(0.1);
+        }
+        rig.idle(0.3);
+    };
+
+    // a loop in the empty sea: land
+    stroke(&mut rig, &ring(10.0, 10.0, 22.0, 15.0, 0.08), Some("sketch-01-drawing-a-loop"));
+    assert_eq!(rig.app.sketch.made(), Some(Intent::Land), "{}", rig.app.status);
+    rig.snap("sketch-02-land");
+    // a loop on it: a country
+    stroke(&mut rig, &ring(4.0, 12.0, 11.0, 8.0, 0.1), None);
+    assert_eq!(rig.app.sketch.made(), Some(Intent::Country), "{}", rig.app.status);
+    let country = rig.app.selected.expect("the country");
+    rig.snap("sketch-03-country");
+    // a click in it: its capital
+    tap(&mut rig, LonLat::new(2.0, 12.0));
+    assert_eq!(rig.app.sketch.made(), Some(Intent::City), "{}", rig.app.status);
+    assert!(rig.app.doc.entities[&country].capital.is_some());
+    // from inland to the sea: a river
+    let river: Vec<LonLat> = (0..=12).map(|k| {
+        let t = k as f64 / 12.0;
+        LonLat::new(14.0 + 22.0 * t, 16.0 - 9.0 * t + 2.0 * (t * 9.0).sin())
+    }).collect();
+    stroke(&mut rig, &river, Some("sketch-04-drawing-a-line"));
+    assert_eq!(rig.app.sketch.made(), Some(Intent::River), "{}", rig.app.status);
+    rig.snap("sketch-05-river");
+    // across the country, sea to sea: a new border
+    let cut: Vec<LonLat> = (0..=10).map(|k| LonLat::new(8.5 + 0.6 * (k as f64).sin(), -8.0 + 36.0 * k as f64 / 10.0)).collect();
+    stroke(&mut rig, &cut, None);
+    assert!(matches!(rig.app.sketch.made(), Some(Intent::Border(c)) if c == country), "{}", rig.app.status);
+    rig.snap("sketch-06-border");
+    rig.app.doc.topo.validate().expect("a valid map");
+    println!("{} steps; pictures in {}", rig.app.history.len(), out.display());
+    rig.app.on_exit();
+    crate::shutdown::finish();
+}

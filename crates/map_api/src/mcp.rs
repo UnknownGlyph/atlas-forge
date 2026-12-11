@@ -95,6 +95,13 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             vec!["from", "to"],
         ),
         (
+            "edit_sketch",
+            "edit.sketch",
+            "速写：像在纸上画草图一样画一笔，按它落在哪里读出用意并画成。闭合的圈：在海上成陆地（或群岛），从某国海岸圈向海上则扩大该国，在陆地上成新国家（在一国境内时为它的新地区；很小时为城镇街区）；线：从陆地到水边成河流，横穿一国成新国界（较小的一侧成为新国家），连起两座城市成道路；一个点：在陆地上成城市（一国的第一座城市成为首都）。新事物自动按当地风格命名、与邻国区分配色。结果给出 made（画成了什么）、choices（这一笔还能画成的，可用 as 指定其一重画）与 why。",
+            json!({"points": {"type": "array", "items": {"type": "array", "items": {"type": "number"}}, "description": "[[经度, 纬度], …]：一个点、一条线或一圈（圈不必重复首点）"}, "closed": {"type": "boolean", "description": "true 表示这一笔是闭合的圈（默认 false：线）"}, "as": {"type": "string", "enum": ["land", "islands", "coast", "country", "province", "lake", "town", "settlements", "forest", "river", "border", "road", "city"], "description": "指定画成什么（须是这一笔的 choices 之一）；不给则取最可能的"}, "near_km": {"type": "number", "description": "线的端点离城市多近算从城市出发（默认 25 km）"}}),
+            vec!["points"],
+        ),
+        (
             "edit_draw_land",
             "edit.draw_land",
             "画一块陆地：多边形内的海变成陆地；给 country 时这块陆地（连同其中的无主陆地）归它，不给则为无主陆地。用于从零创建大陆与国家的领土。多边形不能自相交。",
