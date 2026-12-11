@@ -70,7 +70,7 @@ pub fn required_format(doc: &Document) -> u32 {
 }
 
 /// Released versions and the newest project format each reads.
-pub const RELEASES: &[(&str, u32)] = &[("0.2.1-alpha", 8), ("0.2.2-alpha", 9), ("0.2.3-alpha", 11), ("0.2.4-alpha", 11), ("0.2.5-alpha", 11)];
+pub const RELEASES: &[(&str, u32)] = &[("0.2.1-alpha", 8), ("0.2.2-alpha", 9), ("0.2.3-alpha", 11), ("0.2.4-alpha", 11), ("0.2.5-alpha", 11), ("0.3.0-alpha", 13)];
 
 /// The oldest release that opens a project of format `version`; none when
 /// only builds newer than every release do.
@@ -358,11 +358,14 @@ mod tests {
         // the same number as in the saved file's header
         let bytes = to_bytes(&d).unwrap();
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), required_format(&d));
-        // the releases: pixel marks (11) open from 0.2.3, town plans in none yet
+        // the releases: pixel marks (11) open from 0.2.3, smooth borders and town plans from 0.3.0
         assert_eq!(oldest_release_reading(11), Some("0.2.3-alpha"));
         assert_eq!(oldest_release_reading(9), Some("0.2.2-alpha"));
-        assert_eq!(oldest_release_reading(13), None);
-        assert!(format_note(13).contains("城市平面") && format_note(13).contains("已发布的版本都打不开"));
+        assert_eq!(oldest_release_reading(12), Some("0.3.0-alpha"));
+        assert_eq!(oldest_release_reading(13), Some("0.3.0-alpha"));
+        assert_eq!(oldest_release_reading(FORMAT_VERSION + 1), None);
+        assert!(released_can_read(13));
+        assert!(format_note(FORMAT_VERSION + 1).contains("已发布的版本都打不开"));
         assert_eq!(format_note(11), "工程格式 11");
         // the build says what it reads; no release reads more than the source
         assert!(build_description().contains(&format!("1–{FORMAT_VERSION}")), "{}", build_description());

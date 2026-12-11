@@ -25,7 +25,9 @@ A world from the new-world wizard (seed 7), exported straight to PNG: hill shadi
 
 Atlas Forge 把陆地、国家、河流与城市画在**同一张共享边界的矢量拓扑**上：两国之间的边界只有一条，改一处，两边一起变。边界、海岸与归属**逐年变化**——在某一年做的修改从那一年起生效，更早的年份保持原样。画好的世界可以直接导出成**成品地图**。二维多投影地图与三维地球共用同一份数据，**完全离线**；可选的 **AI 助手**能在一份草稿上与你共同创作。
 
-> **0.2.5 Alpha** 优化大地图分屏浏览、边界编辑、气候与环境生成，以及工程读写。增加损坏工程检查，修复部分自动保存失败后未重试的问题。[发布页面](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.2.5-alpha) · [性能对照](docs/BENCHMARKS.md) · [图文教程](docs/tutorial/ithaer/README.md)
+> **0.3.0 Alpha** 可从整颗行星一直放大到街道：边界与河流画成曲线，城市街区可以逐条绘制，也可圈出范围自动生成，并随 PNG、SVG、PDF 与 GeoJSON 导出。圈出一片范围即可生成城镇、岛屿、聚落与道路、湖泊或林地。新世界的地形有河流侵蚀，气候改为季节能量平衡加水汽收支，并给出柯本气候分类。新增世界合理性检查。含城市平面或平滑边界的工程需要 0.3.0 才能打开。[发布页面](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.3.0-alpha) · [使用手册](docs/USER_GUIDE.md) · [气候说明](docs/CLIMATE.md)
+
+> **0.2.5 Alpha** 优化大地图分屏浏览、边界编辑、气候与环境生成，以及工程读写。[发布页面](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.2.5-alpha) · [性能对照](docs/BENCHMARKS.md) · [图文教程](docs/tutorial/ithaer/README.md)
 
 > **v0.2.2-alpha** 提供 Windows 便携版。可在同一窗口切换专业界面与羊皮纸创作工作室。新增脚本步骤回放、创作模板和地图涂色，减少放大地图时的屏外渲染开销。[创作工作区](docs/CREATION_WORKSPACES.md)
 
@@ -36,6 +38,8 @@ Atlas Forge 把陆地、国家、河流与城市画在**同一张共享边界的
 
 - **绘制与拓扑**：画陆地、挖湖泊；为国家扩张（只占海与无主地）或夺取（连邻国一起）；切分、合并、编辑顶点（共享边界两侧同时更新，非法形状会被拒绝）；吸附到边、节点与参考线；完整的撤销历史。
 - **时间**：时间轴上选好年份再编辑；国家的建立与终结、继承者、随年份变化的上下级；事件时间轴、局部视图（一个区域、一段年份，可回放）、自定义历法。
+- **城市与圈选生成**：放大到街道尺度画街道、地块与建筑，或圈出范围自动生成街道网格与街区，并估算居民与岗位；圈出任意范围，按其中的陆地、归属、城市与高度推荐并生成城镇、岛屿、聚落与道路、湖泊或林地，预览后一步应用。
+- **合理性检查**：按地理、人口与经济的经验规律检查城市位置、人口与城市规模、人均经济总量、城市与气候，以及首都与外交关系的年份，每条写出地球上的常见范围。
 - **生成**：新世界向导（大陆、国家、河流、首都、名称与可选的随机历史，同一种子得到同一世界）；按面积自动划分国家或省份（尽量沿河流与山脊）；道路网与旅行天数；名称生成器与名称风格；相邻不同色的自动配色。
 - **图层与数据**：文化、宗教等图层与政治层并存；按百分比分享的份额层；随年份变化的数据字段与专题图；CSV、GeoJSON、Shapefile 导入导出。
 - **外观**：地图主题（现代、古典图集、羊皮纸、深色）、命名样式、山地与森林图案、地形晕渲；行军路线、商路、航线、铁路及其装饰；战役等符号；国名沿国土弯曲、贴在地球上；滚轮平滑缩放，名称与各级细节淡入淡出。
@@ -48,7 +52,7 @@ Atlas Forge 把陆地、国家、河流与城市画在**同一张共享边界的
 
 ### 下载与运行
 
-1. 下载 Windows x64 便携包，解压后运行 `atlas.exe`，无需安装。[0.2.5 Alpha 便携包](https://github.com/UnknownGlyph/atlas-forge/releases/download/v0.2.5-alpha/AtlasForge-0.2.5-alpha-windows-x64.zip) · [其他版本](https://github.com/UnknownGlyph/atlas-forge/releases)
+1. 下载 Windows x64 便携包，解压后运行 `atlas.exe`，无需安装。[0.3.0 Alpha 便携包](https://github.com/UnknownGlyph/atlas-forge/releases/download/v0.3.0-alpha/AtlasForge-0.3.0-alpha-windows-x64.zip) · [其他版本](https://github.com/UnknownGlyph/atlas-forge/releases)
 2. 需要 Windows 10/11 x64，以及支持 DirectX 12、Vulkan 或 OpenGL 的显卡。
 3. 检查程序：`atlas.exe --self-test <文件夹>` 会生成世界、划分国家、修路、保存读回并导出 PNG/SVG/PDF，把报告写到该文件夹的 `自检报告.txt`。
 4. 打开工程：把 `.atlas` 文件拖到 `atlas.exe` 上，或 `atlas.exe 世界.atlas`。压缩包里带一个示例世界。
@@ -119,7 +123,9 @@ assets/fonts       随附字体 Noto Sans SC（SIL OFL 1.1）
 
 Atlas Forge draws land, countries, rivers and cities on **one shared-border vector topology**: there is one border between two countries, and moving it changes both. Borders, coasts and ownership **change year by year**: an edit made in a year takes effect from that year on, and earlier years stay as they were. A finished world exports straight to **finished maps**. The flat map, in several projections, and the 3D globe share the same data, and everything works **offline**; an optional **AI assistant** can co-create with you on a draft.
 
-> **0.2.5 Alpha** speeds up large-map navigation, boundary editing, climate and environment generation, and project I/O. It also checks damaged project data and retries failed autosave destinations independently. [Release](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.2.5-alpha) · [Benchmarks](docs/BENCHMARKS.md) · [Tutorial](docs/tutorial/ithaer/README.md)
+> **0.3.0 Alpha** zooms from the whole planet down to the street: borders and rivers are drawn as curves, and town plans can be drawn street by street or filled into an outline, and go out with PNG, SVG, PDF and GeoJSON exports. Circle any area to fill it with a town, islands, settlements and roads, a lake or a forest. New worlds have river-carved terrain; the climate is now a seasonal energy balance with a vapour budget, with a Köppen classification. A plausibility check looks over the world. Projects with town plans or smooth borders need 0.3.0 to open. [Release](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.3.0-alpha) · [User guide](docs/USER_GUIDE.en.md) · [Climate](docs/CLIMATE.md)
+
+> **0.2.5 Alpha** speeds up large-map navigation, boundary editing, climate and environment generation, and project I/O. [Release](https://github.com/UnknownGlyph/atlas-forge/releases/tag/v0.2.5-alpha) · [Benchmarks](docs/BENCHMARKS.md) · [Tutorial](docs/tutorial/ithaer/README.md)
 
 > **v0.2.2-alpha** is available as a portable Windows build, with a single-window parchment studio, script replay, worldbuilding starters, colored brush strokes, and faster map zooming.
 
@@ -127,6 +133,8 @@ Atlas Forge draws land, countries, rivers and cities on **one shared-border vect
 
 - **Drawing and topology**: draw land and carve lakes; expand a country (into sea and unclaimed land only) or take (neighbours' land too); split, merge and edit vertices (both sides of a shared border move together, invalid shapes are refused); snapping to edges, nodes and guides; a full undo history.
 - **Time**: pick a year on the timeline, then edit; countries' founding and ending years, successors, parents that change by year; an event timeline, local views (a region and a span of years, played back), custom calendars.
+- **Towns and filling what you circle**: at street scale draw streets, plots and buildings, or fill an outline with a street grid and blocks, with the residents and jobs they hold; circle any area and, from its land, owners, cities and height, the tool suggests and previews a town, islands, settlements with roads, a lake or a forest, applied as one step.
+- **Plausibility check**: city placement, population and city sizes, output per person, cities against their climate, and capitals and agreements against the year, each finding with the usual range on Earth.
 - **Generation**: the new-world wizard (continents, countries, rivers, capitals, names and an optional random history; the same seed gives the same world); automatic partition of a country into countries or provinces of about equal area, along rivers and ridges where possible; road networks and travel days; a name generator and name styles; automatic colours that differ between neighbours.
 - **Layers and data**: culture or religion layers beside the political one; share layers split a face by percentage; data fields that change by year drive thematic maps; CSV, GeoJSON and Shapefile import and export.
 - **Look**: map themes (modern, classic atlas, parchment, dark), named styles, mountain and forest patterns, hill shading; campaign routes, trade routes, sea lanes and railways with their decorations; battle and other symbols; country names bent along the land and draped on the globe; smooth wheel zoom, with names and ranks of detail fading in and out.
@@ -135,7 +143,7 @@ Atlas Forge draws land, countries, rivers and cities on **one shared-border vect
 
 ### Download and run
 
-1. Download the Windows x64 portable package, unzip it and run `atlas.exe`. [0.2.5 Alpha package](https://github.com/UnknownGlyph/atlas-forge/releases/download/v0.2.5-alpha/AtlasForge-0.2.5-alpha-windows-x64.zip) · [Other versions](https://github.com/UnknownGlyph/atlas-forge/releases)
+1. Download the Windows x64 portable package, unzip it and run `atlas.exe`. [0.3.0 Alpha package](https://github.com/UnknownGlyph/atlas-forge/releases/download/v0.3.0-alpha/AtlasForge-0.3.0-alpha-windows-x64.zip) · [Other versions](https://github.com/UnknownGlyph/atlas-forge/releases)
 2. It needs Windows 10/11 x64 and a graphics card with DirectX 12, Vulkan or OpenGL.
 3. Checking the program: `atlas.exe --self-test <folder>` makes a world, partitions a country, builds roads, saves and reads back, exports PNG/SVG/PDF, and writes its report to `自检报告.txt` in that folder.
 4. Opening a project: drop a `.atlas` file on `atlas.exe`, or run `atlas.exe world.atlas`. A sample world comes in the zip.
