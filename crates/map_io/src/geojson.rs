@@ -146,6 +146,48 @@ pub fn export_rivers(doc: &Document) -> String {
     collection(feats)
 }
 
+/// The town plan of the year shown (every item without a year): streets as
+/// LineStrings, plots (with their holes) and buildings as Polygons, split
+/// at the antimeridian. Each says which `layer` it is on (`street`, `plot`,
+/// `building`), its id, name, kind (as in the project file, and its shown
+/// name) and the years it stands; streets their width in metres, buildings
+/// their floors.
+pub fn export_urban(doc: &Document) -> String {
+    let plan = doc.urban();
+    let shown = |from: Option<i32>, until: Option<i32>| map_core::symbol::in_years(from, until, doc.year);
+    let line = |pts: &[LonLat]| -> Vec<Value> {
+        split_polyline(&geom::unwrap_path(pts, None))
+            .into_iter()
+            .filter(|p| p.len() >= 2)
+            .map(|p| Value::Array(p.iter().map(|q| json!([round(q[0]), round(q[1])])).collect()))
+            .collect()
+    };
+    let polygon = |ring: &[LonLat], holes: &[Vec<LonLat>]| -> Vec<Value> {
+        let outer = geom::unwrap_path(ring, None);
+        // holes on the outline's side of the line
+        let holes = holes.iter().filter(|h| h.len() >= 3).map(|h| geom::unwrap_path(h, Some(outer[0][0]))).collect();
+        polygon_coords(PlanarPolygon { outer, holes })
+    };
+    let mut feats = Vec::new();
+    for (id, s) in plan.streets.iter().filter(|(_, s)| s.pts.len() >= 2 && shown(s.from, s.until)) {
+        let parts = line(&s.pts);
+        if parts.is_empty() {
+            continue;
+        }
+        let properties = json!({"layer": "street", "id": id, "name": s.name, "class": s.class, "class_name": s.class.name(), "width_m": s.width, "from": s.from, "until": s.until});
+        feats.push(feature(properties, geometry("LineString", "MultiLineString", parts)));
+    }
+    for (id, p) in plan.plots.iter().filter(|(_, p)| p.ring.len() >= 3 && shown(p.from, p.until)) {
+        let properties = json!({"layer": "plot", "id": id, "name": p.name, "kind": p.kind, "kind_name": p.kind.name(), "from": p.from, "until": p.until});
+        feats.push(feature(properties, geometry("Polygon", "MultiPolygon", polygon(&p.ring, &p.holes))));
+    }
+    for (id, b) in plan.buildings.iter().filter(|(_, b)| b.ring.len() >= 3 && shown(b.from, b.until)) {
+        let properties = json!({"layer": "building", "id": id, "name": b.name, "use": b.usage, "use_name": b.usage.name(), "levels": b.levels, "from": b.from, "until": b.until});
+        feats.push(feature(properties, geometry("Polygon", "MultiPolygon", polygon(&b.ring, &[]))));
+    }
+    collection(feats)
+}
+
 /// Line features as rivers (or routes, for `"kind": "route"`, in the default
 /// route style): LineString / MultiLineString, with the pieces of a line
 /// split at the antimeridian joined back into one.
@@ -551,5 +593,40 @@ mod tests {
         assert_eq!(rep.faces_added, 2);
         assert_eq!(rep.countries_added, 1);
         d2.topo.validate().unwrap();
+    }
+
+    #[test]
+    fn a_town_plan_exports_as_its_own_layer() {
+        use map_core::urban::{Building, Plot, PlotKind, Street, StreetClass, Use};
+        let mut d = Document::default();
+        let at = |x: f64, y: f64| LonLat::new(x, y);
+        let mut park = Plot::new(vec![at(0.0, 0.0), at(0.004, 0.0), at(0.004, 0.004), at(0.0, 0.004)], PlotKind::Park);
+        park.holes.push(vec![at(0.001, 0.001), at(0.001, 0.002), at(0.002, 0.002), at(0.002, 0.001)]);
+        d.urban_mut().add_plot(park);
+        let mut main = Street::new(vec![at(179.999, 0.0), at(-179.999, 0.0)], StreetClass::Avenue);
+        main.name = "长街".into();
+        d.urban_mut().add_street(main);
+        let mut gone = Building::new(vec![at(0.0, 0.005), at(0.001, 0.005), at(0.001, 0.006)], 4, Use::Temple);
+        gone.until = Some(1700);
+        d.urban_mut().add_building(gone);
+        let read = |d: &Document| -> Vec<Value> { serde_json::from_str::<Value>(&export_urban(d)).unwrap()["features"].as_array().unwrap().clone() };
+        let feats = read(&d);
+        assert_eq!(feats.len(), 3);
+        let of = |layer: &str| feats.iter().find(|f| f["properties"]["layer"] == layer).unwrap().clone();
+        let street = of("street");
+        assert_eq!(street["geometry"]["type"], "MultiLineString", "split at the antimeridian");
+        assert_eq!(street["properties"]["name"], "长街");
+        assert_eq!(street["properties"]["class"], "Avenue");
+        assert!(street["properties"]["width_m"].as_f64().unwrap() > 0.0);
+        let plot = of("plot");
+        assert_eq!(plot["geometry"]["type"], "Polygon");
+        assert_eq!(plot["geometry"]["coordinates"].as_array().unwrap().len(), 2, "outline and hole");
+        assert_eq!(plot["properties"]["kind"], "Park");
+        let building = of("building");
+        assert_eq!(building["properties"]["levels"], 4);
+        assert_eq!(building["properties"]["until"], 1700);
+        // in 1800 the temple is gone
+        d.year = Some(1800);
+        assert!(read(&d).iter().all(|f| f["properties"]["layer"] != "building"));
     }
 }

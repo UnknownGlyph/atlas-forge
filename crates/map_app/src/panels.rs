@@ -1294,6 +1294,10 @@ impl App {
                     ui.radio_value(&mut x.format, ExportFormat::GeoJsonCountries, crate::i18n::tr("GeoJSON（国家）"));
                     ui.radio_value(&mut x.format, ExportFormat::GeoJsonFaces, crate::i18n::tr("GeoJSON（地块）"));
                     ui.radio_value(&mut x.format, ExportFormat::GeoJsonRivers, crate::i18n::tr("GeoJSON（河流与线路）"));
+                    if !self.doc.urban().is_empty() || x.format == ExportFormat::GeoJsonUrban {
+                        ui.radio_value(&mut x.format, ExportFormat::GeoJsonUrban, crate::i18n::tr("GeoJSON（城市街区）"))
+                            .on_hover_text(crate::i18n::tr("所示年份的街道（线，带宽度）、地块（面，带洞）与建筑（面，带层数）；属性 layer 区分三类"));
+                    }
                 }
                 ui.radio_value(&mut x.format, ExportFormat::Csv, crate::i18n::tr("CSV 数据"));
             });

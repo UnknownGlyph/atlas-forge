@@ -20,6 +20,8 @@ pub enum Format {
     GeoJsonCountries,
     GeoJsonFaces,
     GeoJsonRivers,
+    /// The town plan: streets, plots and buildings (one file, mixed geometry).
+    GeoJsonUrban,
     Csv,
     /// Shapefile sets (.shp with .shx, .dbf, .prj, .cpg), as the GeoJSON ones.
     ShpCountries,
@@ -29,7 +31,7 @@ pub enum Format {
 
 impl Format {
     pub fn geographic(self) -> bool {
-        matches!(self, Self::GeoJsonCountries | Self::GeoJsonFaces | Self::GeoJsonRivers
+        matches!(self, Self::GeoJsonCountries | Self::GeoJsonFaces | Self::GeoJsonRivers | Self::GeoJsonUrban
             | Self::ShpCountries | Self::ShpFaces | Self::ShpRivers)
     }
 
@@ -38,7 +40,7 @@ impl Format {
             Format::Png => "png",
             Format::Svg => "svg",
             Format::Pdf => "pdf",
-            Format::GeoJsonCountries | Format::GeoJsonFaces | Format::GeoJsonRivers => "geojson",
+            Format::GeoJsonCountries | Format::GeoJsonFaces | Format::GeoJsonRivers | Format::GeoJsonUrban => "geojson",
             Format::Csv => "csv",
             Format::ShpCountries | Format::ShpFaces | Format::ShpRivers => "shp",
         }
@@ -70,6 +72,7 @@ pub(crate) fn write_with(doc: &Document, format: Format, opts: &ExportOptions, f
         Format::GeoJsonCountries => io(std::fs::write(path, crate::geojson::export_countries(doc))),
         Format::GeoJsonFaces => io(std::fs::write(path, crate::geojson::export_faces(doc))),
         Format::GeoJsonRivers => io(std::fs::write(path, crate::geojson::export_rivers(doc))),
+        Format::GeoJsonUrban => io(std::fs::write(path, crate::geojson::export_urban(doc))),
         Format::Csv => io(std::fs::write(path, format!("\u{feff}{}", crate::table::export(doc)))),
         Format::ShpCountries => crate::shapefile::write_geojson(&crate::geojson::export_countries(doc), path).map(|_| ()),
         Format::ShpFaces => crate::shapefile::write_geojson(&crate::geojson::export_faces(doc), path).map(|_| ()),

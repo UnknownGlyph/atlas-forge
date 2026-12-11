@@ -159,13 +159,23 @@ pub fn render(s: &Scene, font: Option<&[u8]>) -> Result<Pixmap, String> {
         }
         pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
+    let mut pixel_images = std::collections::HashMap::new();
+    // the town plan over the land, under the lines
+    for layer in &s.town {
+        fill_polys(&mut pm, &layer.polys);
+        for l in &layer.lines {
+            stroke_line(&mut pm, l);
+        }
+        for (poly, c) in &layer.fills {
+            fill_poly(&mut pm, poly, *c);
+        }
+    }
     for l in &s.lines {
         stroke_line(&mut pm, l);
     }
     for (poly, c) in &s.fills {
         fill_poly(&mut pm, poly, *c);
     }
-    let mut pixel_images = std::collections::HashMap::new();
     paint_pixels(&mut pm, &s.pixels, &mut pixel_images);
     // the layers of drawn features, each whole, the top one last
     for layer in &s.layers {

@@ -121,7 +121,8 @@ enum BoardKind {
     Geographic,
     Copy,
 }
-const MAP_FORMATS: [(map_io::batch::Format, &str); 8] = [
+// (new ones at the end: the choice is kept by its place in the list)
+const MAP_FORMATS: [(map_io::batch::Format, &str); 9] = [
     (map_io::batch::Format::Png, "PNG"),
     (map_io::batch::Format::Svg, "SVG"),
     (map_io::batch::Format::Pdf, "PDF"),
@@ -130,6 +131,7 @@ const MAP_FORMATS: [(map_io::batch::Format, &str); 8] = [
     (map_io::batch::Format::ShpCountries, "Shapefile 国家"),
     (map_io::batch::Format::ShpFaces, "Shapefile 地块"),
     (map_io::batch::Format::Csv, "CSV"),
+    (map_io::batch::Format::GeoJsonUrban, "GeoJSON 城市街区"),
 ];
 
 fn name(book: &WorldBook, doc: &Document, node: Node) -> String {

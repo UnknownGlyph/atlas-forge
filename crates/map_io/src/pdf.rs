@@ -238,6 +238,20 @@ fn utf16_hex(s: &str) -> String {
 }
 
 /// The scene as a PDF file. `font`: the default font's file (the one the
+/// One layer of shapes: its washes, lines, filled shapes and pixel marks.
+fn draw_layer(page: &mut Page, layer: &crate::scene::SceneLayer) {
+    for p in &layer.polys {
+        page.fill(&p.rings, p.fill);
+    }
+    for l in &layer.lines {
+        page.stroke(l);
+    }
+    for (poly, c) in &layer.fills {
+        page.fill(std::slice::from_ref(poly), *c);
+    }
+    pixel_rects(page, &layer.pixels);
+}
+
 fn pixel_rects(page: &mut Page, marks: &[crate::scene::PixelMark]) {
     if marks.is_empty() { return; }
     page.ops.push_str("q\n");
@@ -281,6 +295,10 @@ fn draw_map(page: &mut Page, s: &Scene, fallback: &[Face], shade: bool) {
     if shade && s.shade.is_some() {
         let _ = writeln!(page.ops, "q {w:.2} 0 0 -{h:.2} 0 {h:.2} cm /Shade Do Q");
     }
+    // the town plan over the land, under the lines
+    for layer in &s.town {
+        draw_layer(page, layer);
+    }
     for l in &s.lines {
         page.stroke(l);
     }
@@ -289,16 +307,7 @@ fn draw_map(page: &mut Page, s: &Scene, fallback: &[Face], shade: bool) {
     }
     pixel_rects(page, &s.pixels);
     for layer in &s.layers {
-        for p in &layer.polys {
-            page.fill(&p.rings, p.fill);
-        }
-        for l in &layer.lines {
-            page.stroke(l);
-        }
-        for (poly, c) in &layer.fills {
-            page.fill(std::slice::from_ref(poly), *c);
-        }
-        pixel_rects(page, &layer.pixels);
+        draw_layer(page, layer);
     }
     for (p, r, c) in &s.dots {
         page.ops.push_str("q\n");

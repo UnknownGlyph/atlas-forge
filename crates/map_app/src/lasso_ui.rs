@@ -6,6 +6,11 @@
 //! applying it is one step that Ctrl+Z takes back. A change to the map, or
 //! to the board, year or partition layer, while a fill is shown makes it
 //! again; a fill is applied only as it was shown.
+//!
+//! Fills are made in the background, one at a time: settings changed while
+//! one is being made wait for it, and only the newest is made next. A fill
+//! that comes back made for other settings or another map is dropped, and
+//! the map applied is the one previewed.
 
 use crate::app::{App, WorkContext};
 use crate::view::{Tool, ViewGeom};
@@ -14,7 +19,7 @@ use map_core::geom::LonLat;
 use map_core::lasso::{self, Kind, Report, Spec, Survey};
 use map_core::urban::UrbanPlan;
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::sync::{mpsc, Arc};
 
 /// A fill made and shown, not yet applied.
 pub struct Shown {
@@ -26,6 +31,23 @@ pub struct Shown {
     plan: Arc<UrbanPlan>,
     cache: RefCell<crate::urban_ui::Cache>,
     ms: u128,
+    /// The settings it was made with, and the map it makes (applied as is).
+    spec: Spec,
+    doc: map_core::Document,
+}
+
+/// What a fill is made for: the map, board, year and layer, and the
+/// settings (the kind among them).
+#[derive(Clone, PartialEq)]
+struct Request {
+    context: WorkContext,
+    spec: Spec,
+}
+
+/// A fill being made in the background.
+struct Job {
+    request: Request,
+    made: mpsc::Receiver<Result<Shown, String>>,
 }
 
 /// An outline drawn with the tool, what it holds and its fill.
@@ -42,6 +64,37 @@ pub struct Circled {
 pub struct LassoUi {
     pub spec: Spec,
     pub circled: Option<Circled>,
+    job: Option<Job>,
+}
+
+impl LassoUi {
+    /// Whether a fill is being made.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
+/// Fills `ring` of `doc` and gathers what the preview draws.
+fn make(doc: &map_core::Document, ring: &[LonLat], spec: Spec) -> Result<Shown, String> {
+    let t = std::time::Instant::now();
+    let out = lasso::generate(doc, ring, &spec)?;
+    let roads = out.doc.rivers.iter().filter(|(id, _)| !doc.rivers.contains_key(*id)).map(|(_, r)| r.pts.clone()).collect();
+    let cities = out.report.cities.iter().filter_map(|n| out.doc.entities.get(&n.id).and_then(|e| e.pos).map(|p| (p, n.name.clone(), n.population, n.new))).collect();
+    let area = out.doc.areas.iter().find(|(id, _)| !doc.areas.contains_key(*id)).map(|(_, a)| a.ring.clone());
+    // the town plan's new items
+    let (old, new) = (doc.urban(), out.doc.urban());
+    let mut plan = UrbanPlan::default();
+    for (_, s) in new.streets.iter().filter(|(id, _)| !old.streets.contains_key(*id)) {
+        plan.add_street(s.clone());
+    }
+    for (_, p) in new.plots.iter().filter(|(id, _)| !old.plots.contains_key(*id)) {
+        plan.add_plot(p.clone());
+    }
+    for (_, b) in new.buildings.iter().filter(|(id, _)| !old.buildings.contains_key(*id)) {
+        plan.add_building(b.clone());
+    }
+    Ok(Shown { report: out.report, roads, cities, area, plan: Arc::new(plan), cache: RefCell::default(), ms: t.elapsed().as_millis(), spec, doc: out.doc })
 }
 
 fn kind_help(k: Kind) -> &'static str {
@@ -71,35 +124,61 @@ impl App {
         }
     }
 
-    /// Makes the fill of the circled outline again, as now set.
-    pub fn lasso_preview(&mut self) {
+    /// What the circled outline's fill is to be made for now.
+    fn lasso_request(&self) -> Option<Request> {
+        let c = self.lasso.circled.as_ref()?;
         let mut spec = self.lasso.spec.clone();
         spec.town.limit = self.fill_limit();
-        let context = self.work_context();
-        let Some(c) = &mut self.lasso.circled else { return };
         spec.kind = c.kind;
-        let t = std::time::Instant::now();
-        c.context = context;
-        c.shown = lasso::generate(&self.doc, &c.ring, &spec).map(|out| {
-            let doc = &self.doc;
-            let roads = out.doc.rivers.iter().filter(|(id, _)| !doc.rivers.contains_key(*id)).map(|(_, r)| r.pts.clone()).collect();
-            let cities = out.report.cities.iter().filter_map(|n| out.doc.entities.get(&n.id).and_then(|e| e.pos).map(|p| (p, n.name.clone(), n.population, n.new))).collect();
-            let area = out.doc.areas.iter().find(|(id, _)| !doc.areas.contains_key(*id)).map(|(_, a)| a.ring.clone());
-            // the town plan's new items
-            let (old, new) = (doc.urban(), out.doc.urban());
-            let mut plan = UrbanPlan::default();
-            for (_, s) in new.streets.iter().filter(|(id, _)| !old.streets.contains_key(*id)) {
-                plan.add_street(s.clone());
-            }
-            for (_, p) in new.plots.iter().filter(|(id, _)| !old.plots.contains_key(*id)) {
-                plan.add_plot(p.clone());
-            }
-            for (_, b) in new.buildings.iter().filter(|(id, _)| !old.buildings.contains_key(*id)) {
-                plan.add_building(b.clone());
-            }
-            Shown { report: out.report, roads, cities, area, plan: Arc::new(plan), cache: RefCell::default(), ms: t.elapsed().as_millis() }
+        Some(Request { context: self.work_context(), spec })
+    }
+
+    /// Makes the fill of the circled outline again, as now set (in the
+    /// background; see the module notes).
+    pub fn lasso_preview(&mut self) {
+        let Some(request) = self.lasso_request() else { return };
+        // one at a time: a newer request is made when this one comes back
+        if self.lasso.job.is_none() {
+            self.start_lasso(request);
+        }
+    }
+
+    fn start_lasso(&mut self, request: Request) {
+        let Some(c) = &self.lasso.circled else { return };
+        let (doc, ring, spec) = (self.doc.clone(), c.ring.clone(), request.spec.clone());
+        let (tx, made) = mpsc::channel();
+        crate::perf_ui::spawn("圈选生成预览", move || {
+            let _ = tx.send(make(&doc, &ring, spec));
         });
-        let told = c.shown.as_ref().map(|s| (s.report.summary(), s.ms)).map_err(Clone::clone);
+        self.lasso.job = Some(Job { request, made });
+    }
+
+    /// Takes in a fill made in the background, when it is still what is
+    /// asked for; otherwise makes what is asked for now. Called every frame.
+    pub fn poll_lasso(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.lasso.job else { return };
+        let made = match job.made.try_recv() {
+            Ok(made) => made,
+            Err(mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                return;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => Err(crate::i18n::tr("预览生成意外中止").to_string()),
+        };
+        let Some(job) = self.lasso.job.take() else { return };
+        let now = self.lasso_request();
+        if now.as_ref() != Some(&job.request) {
+            // made for other settings or another map: make what is asked now
+            if let Some(now) = now {
+                self.start_lasso(now);
+            }
+            return;
+        }
+        let told = made.as_ref().map(|s| (s.report.summary(), s.ms)).map_err(Clone::clone);
+        if let Some(c) = &mut self.lasso.circled {
+            c.shown = made;
+            c.context = job.request.context;
+        }
         match told {
             Ok((line, ms)) => self.set_status(crate::trf!("预览：{line}（{ms} ms）。在工具面板中应用或放弃"), false),
             Err(e) => self.set_status(crate::trf!("圈选生成：{e}"), true),
@@ -116,19 +195,19 @@ impl App {
             return;
         }
         let Some(c) = &self.lasso.circled else { return };
-        if c.shown.is_err() {
+        let Ok(shown) = &c.shown else { return };
+        // the fill shown, made for the settings as they are now: nothing newer is on its way
+        let now = self.lasso_request().map(|r| r.spec);
+        if self.lasso.job.is_some() || now.as_ref() != Some(&shown.spec) {
+            self.set_status(crate::i18n::tr("预览仍在按新的设置生成，完成后再应用"), true);
             return;
         }
-        let mut spec = self.lasso.spec.clone();
-        spec.kind = c.kind;
-        spec.town.limit = self.fill_limit();
         let label = crate::trf!("圈选生成{}", crate::i18n::tr(c.kind.name()));
-        let ring = c.ring.clone();
-        // the same map and settings as the preview: the same fill
+        // the map previewed, made from this map with these settings
+        let (doc, report) = (shown.doc.clone(), shown.report.clone());
         if let Some(rep) = self.edit(&label, move |d| {
-            let out = lasso::generate(d, &ring, &spec)?;
-            *d = out.doc;
-            Ok(out.report)
+            *d = doc;
+            Ok(report)
         }) {
             self.lasso.circled = None;
             let line = rep.summary();
@@ -315,6 +394,12 @@ impl App {
         }
         let Some(c) = &self.lasso.circled else { return };
         ui.separator();
+        if self.lasso.job.is_some() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(crate::i18n::tr("正在生成预览…"));
+            });
+        }
         match &c.shown {
             Ok(s) => {
                 let rep = &s.report;
@@ -346,7 +431,7 @@ impl App {
                 ui.colored_label(ui.visuals().error_fg_color, e);
             }
         }
-        let ok = c.shown.is_ok();
+        let ok = c.shown.is_ok() && self.lasso.job.is_none();
         let (mut apply, mut drop) = (false, false);
         ui.horizontal(|ui| {
             apply = ui.add_enabled(ok, egui::Button::new(RichText::new(crate::i18n::tr("应用")).strong())).clicked();
@@ -357,5 +442,101 @@ impl App {
         } else if drop {
             self.lasso.circled = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::app::App;
+    use eframe::{egui, App as _};
+    use map_core::geom::LonLat;
+
+    /// Waits for the fill being made in the background, as the frames do.
+    fn settle(app: &mut App, ctx: &egui::Context) {
+        let started = std::time::Instant::now();
+        while app.lasso.busy() {
+            app.poll_lasso(ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(started.elapsed().as_secs() < 60, "the preview never came back");
+        }
+    }
+
+    #[test]
+    fn a_fill_made_in_the_background_is_applied_as_shown_and_only_for_its_map() {
+        // App startup installs process-wide localization and crash handling:
+        // this case runs in its own process with its own preferences.
+        const CHILD: &str = "ATLAS_TEST_LASSO_BACKGROUND";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("prefs.json");
+            let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ..Default::default() };
+            map_io::prefs::save(&path, &prefs).unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "lasso_ui::tests::a_fill_made_in_the_background_is_applied_as_shown_and_only_for_its_map", "--nocapture"])
+                .env(CHILD, "1")
+                .env("ATLAS_PREFS", path)
+                .env_remove("ATLAS_PERF_LOG")
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            return;
+        }
+        let cc = eframe::CreationContext::_new_kittest(egui::Context::default());
+        let ctx = cc.egui_ctx.clone();
+        let mut app = App::new(&cc, None, None);
+        app.doc = map_core::sample::grid_world(6, 4, 4, 3);
+        app.set_tool(crate::view::Tool::Lasso);
+        let ring = vec![LonLat::new(-20.0, -10.0), LonLat::new(20.0, -10.0), LonLat::new(20.0, 20.0), LonLat::new(-20.0, 20.0)];
+        app.finish_lasso(ring);
+        assert!(app.lasso.busy(), "made in the background");
+        settle(&mut app, &ctx);
+        let shown = app.lasso.circled.as_ref().unwrap().shown.as_ref().map(|s| s.doc.clone()).expect("a preview");
+
+        // a setting changed while a fill is being made: nothing older is applied
+        app.lasso.spec.seed += 1;
+        app.lasso_preview();
+        let before = app.doc.clone();
+        app.apply_lasso();
+        assert!(map_core::change::ChangeSet::between(&before, &app.doc).is_empty(), "not applied while the new preview is made");
+        settle(&mut app, &ctx);
+        let reseeded = app.lasso.circled.as_ref().unwrap().shown.as_ref().map(|s| s.doc.clone()).expect("the new preview");
+
+        // another year: the preview is made again first, then applied as shown
+        app.doc.set_year(Some(1500));
+        let before = app.doc.clone();
+        app.apply_lasso();
+        assert!(map_core::change::ChangeSet::between(&before, &app.doc).is_empty(), "not applied for another year");
+        assert!(app.lasso.circled.is_some(), "the outline stays");
+        settle(&mut app, &ctx);
+        let fresh = app.lasso.circled.as_ref().unwrap().shown.as_ref().map(|s| s.doc.clone()).expect("made again");
+        assert_eq!(fresh.year, Some(1500));
+        app.apply_lasso();
+        assert!(app.lasso.circled.is_none(), "applied");
+        assert!(map_core::change::ChangeSet::between(&fresh, &app.doc).is_empty(), "the map applied is the one shown");
+        assert!(!map_core::change::ChangeSet::between(&before, &app.doc).is_empty(), "something was made");
+        let _ = (shown, reseeded);
+
+        // the city tool's fill: laid out in the background; one that comes
+        // back for another year is laid out again, then applied as shown
+        let at = LonLat::new(5.0, 5.0);
+        let d = 0.004;
+        let town = vec![LonLat::new(at.lon - d, at.lat - d), LonLat::new(at.lon + d, at.lat - d), LonLat::new(at.lon + d, at.lat + d), LonLat::new(at.lon - d, at.lat + d)];
+        app.preview_town(town);
+        assert!(app.urban.busy());
+        app.doc.set_year(Some(1600));
+        let started = std::time::Instant::now();
+        while app.urban.busy() {
+            app.poll_town(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            assert!(started.elapsed().as_secs() < 60, "the town never came back");
+        }
+        let laid = app.urban.preview.as_ref().expect("a town").fill.buildings.len();
+        assert!(laid > 0);
+        let houses = app.doc.urban().buildings.len();
+        app.apply_preview();
+        assert_eq!(app.doc.urban().buildings.len(), houses + laid, "the houses previewed");
+        assert!(app.doc.urban().buildings.values().all(|b| b.from.is_none() || b.from == Some(1600)), "from the year shown");
+        app.on_exit();
+        crate::shutdown::finish();
     }
 }

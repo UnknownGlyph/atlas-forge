@@ -1074,6 +1074,10 @@ fn city_tool_by_hand() {
         rig.click(rig.at(q), 0.3);
     }
     rig.click(rig.at(outline[0]), 0.3);
+    // laid out in the background
+    while rig.app.urban.busy() {
+        rig.idle(0.1);
+    }
     assert!(rig.app.urban.preview.is_some(), "a preview");
     rig.snap("city-02-preview");
     rig.app.apply_preview();
@@ -1151,6 +1155,10 @@ fn lasso_by_hand() {
         }
         rig.click(rig.at(pts[0]), 0.3);
         rig.idle(0.3);
+        // the preview is made in the background
+        while rig.app.lasso.busy() {
+            rig.idle(0.1);
+        }
     };
 
     // over the east coast: settlements, joined by roads

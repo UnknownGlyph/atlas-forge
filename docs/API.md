@@ -114,12 +114,14 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 
 ### 合理性检查
 
-`checks.run` 的 `plausibility` 按地理、人口与经济的经验规律检查请求年份的世界。人口读字段 `population`（或 `pop`），经济总量读 `gdp`。返回 `summary`、参与检查的国家与城市数、有人口或经济数据的个数、`climate_checked`（有气候结果时才查气候），以及 `findings`：每条有 `severity`（`conflict` 矛盾、`doubt` 存疑、`note` 提示，从重到轻排列）、`topic`（place、people、economy、climate）、`rule`、`entity` 和写明地球上常见范围的 `text`。
+`checks.run` 的 `plausibility` 按地理、人口与经济的经验规律检查请求年份的世界。人口默认读字段 `population`（或 `pop`、`人口`），经济总量读 `gdp`；参数 `{"plausibility": {"population": key, "gdp": key, "skip": [规则名]}}` 可改读其他字段、跳过规则（未知的字段或规则名会被拒绝）。人口留空表示未知，只填了的参与人口规则；0 表示无人。返回 `summary`、参与检查的国家与城市数、所读字段（`population_field`、`gdp_field`）、有人口数据的个数（`with_population`，含 0）、留空的个数（`population_blank`）与填 0 的个数（`population_zero`）、`with_gdp`、`skipped`、`climate_checked`（有气候结果时才查气候），以及 `findings`：每条有 `severity`（`conflict` 矛盾、`doubt` 存疑、`note` 提示，从重到轻排列）、`topic`（place、people、economy、climate、records）、`rule`、`entity` 和写明地球上常见范围的 `text`。
 
 | 规则 | 内容 |
 |---|---|
 | `city_in_water`、`city_outside_country`、`capital_outside`、`no_capital` | 城市在水面上、在别国土地上，首都不在本国，有城市却没有首都 |
-| `negative`、`cities_exceed_country`、`urban_share`、`density` | 人口或经济总量为负，城市人口之和超过全国，九成以上住在城市，面积超过 5000 km² 而每 km² 超过 1500 人 |
+| `capital_not_in_year`、`agreement_party_absent`（topic `records`） | 首都在请求年份尚未建立或已不存在；外交关系在该年有效，其中一方此时不存在 |
+| `negative`、`zero_population`、`cities_exceed_country`、`urban_share`、`density` | 人口或经济总量为负；人口填 0（国家填 0 而城市有人时为矛盾）；城市人口之和超过全国，九成以上住在城市，面积超过 5000 km² 而每 km² 超过 1500 人 |
+| `unfilled_population` | 至少 4 个国家与城市、已有人填写时，过半没有人口 |
 | `rank_size` | 有人口的城市不少于 6 座时，位序—规模指数不在 0.6–1.6 |
 | `output_per_head` | 至少 4 国有数据时，人均经济总量偏离中位数 40 倍以上（与单位无关） |
 | `polar_city`、`desert_city`、`polar_density` | 极地气候中超过 10 万人的城市，沙漠中超过百万人的城市，过半国土为苔原或冰原却每 km² 超过 20 人 |

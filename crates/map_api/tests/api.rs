@@ -106,6 +106,16 @@ fn answers_agree_with_each_other() {
     }
     assert_eq!(pl["countries"], list["count"]);
     assert!(pl["with_population"].as_u64().unwrap() > 0);
+    assert_eq!(pl["population_field"], "population");
+    assert_eq!(pl["with_population"].as_u64().unwrap() + pl["population_blank"].as_u64().unwrap(), pl["countries"].as_u64().unwrap() + pl["cities"].as_u64().unwrap());
+    // rules can be switched off, by name; an unknown rule or field is refused
+    let rules: Vec<String> = pl["findings"].as_array().unwrap().iter().map(|f| f["rule"].as_str().unwrap().to_string()).collect();
+    let off = ok(&s, json!({"op": "checks.run", "args": {"plausibility": {"skip": rules}}, "context": {"year": 1600}}));
+    assert!(off["plausibility"]["findings"].as_array().unwrap().is_empty());
+    for bad in [json!({"skip": ["no_such_rule"]}), json!({"population": "no_such_field"})] {
+        let r = s.handle(&json!({"op": "checks.run", "args": {"plausibility": bad}, "context": {"year": 1600}}));
+        assert_eq!(r["ok"], false, "{r}");
+    }
 }
 
 #[test]

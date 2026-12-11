@@ -49,6 +49,8 @@ pub enum Topic {
     People,
     Economy,
     Climate,
+    /// The project's own records (capitals, agreements) against its years.
+    Records,
 }
 
 impl Topic {
@@ -58,6 +60,7 @@ impl Topic {
             Topic::People => "people",
             Topic::Economy => "economy",
             Topic::Climate => "climate",
+            Topic::Records => "records",
         }
     }
     pub fn name(self) -> &'static str {
@@ -66,6 +69,7 @@ impl Topic {
             Topic::People => "人口",
             Topic::Economy => "经济",
             Topic::Climate => "气候",
+            Topic::Records => "资料",
         }
     }
 }
@@ -86,8 +90,16 @@ pub struct Report {
     pub findings: Vec<Finding>,
     pub countries: usize,
     pub cities: usize,
-    /// Countries and cities with a population figure.
+    /// Countries and cities with a population figure (zero among them).
     pub populated: usize,
+    /// Countries and cities whose population is left blank (not known),
+    /// and those where it is given as zero (no one lives there).
+    pub unfilled: usize,
+    pub zeros: usize,
+    /// The fields read as population and economic output (their keys),
+    /// when the world has them.
+    pub population_field: Option<String>,
+    pub gdp_field: Option<String>,
     /// Countries with an economic output figure.
     pub with_gdp: usize,
     /// Whether a climate was there to check against.
@@ -116,6 +128,39 @@ impl Report {
 pub const POPULATION_KEYS: [&str; 3] = ["population", "pop", "人口"];
 pub const GDP_KEYS: [&str; 2] = ["gdp", "GDP"];
 
+/// Every rule: its key, topic and what it checks.
+pub const RULES: [(&str, Topic, &str); 17] = [
+    ("city_in_water", Topic::Place, "城市在水面上"),
+    ("city_outside_country", Topic::Place, "城市在别国或无主的土地上"),
+    ("capital_outside", Topic::Place, "首都不在本国土地上"),
+    ("no_capital", Topic::Place, "有城市却没有首都"),
+    ("capital_not_in_year", Topic::Records, "首都在所示年份并不存在"),
+    ("agreement_party_absent", Topic::Records, "外交关系的一方在所示年份并不存在"),
+    ("negative", Topic::People, "人口或经济总量为负"),
+    ("zero_population", Topic::People, "人口填为 0（与留空不同）"),
+    ("cities_exceed_country", Topic::People, "城市人口之和超过全国"),
+    ("urban_share", Topic::People, "九成以上的人住在城市"),
+    ("density", Topic::People, "人口密度超过地球上的大国"),
+    ("rank_size", Topic::People, "城市大小不合位序—规模规律"),
+    ("output_per_head", Topic::Economy, "人均经济总量远离各国中位数"),
+    ("polar_city", Topic::Climate, "极地气候中的大城市"),
+    ("desert_city", Topic::Climate, "沙漠中的特大城市"),
+    ("polar_density", Topic::Climate, "苔原冰原上的稠密人口"),
+    ("unfilled_population", Topic::People, "多数国家与城市没有人口数据"),
+];
+
+/// How [`check_with`] reads the world.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Options {
+    /// The field read as population (its key); none: the first of
+    /// [`POPULATION_KEYS`] the world has.
+    pub population: Option<String>,
+    /// The field read as economic output; none: the first of [`GDP_KEYS`].
+    pub gdp: Option<String>,
+    /// Rules not checked, by key (see [`RULES`]).
+    pub skip: Vec<String>,
+}
+
 /// Denser than any country of more than 5000 km² on Earth (Bangladesh, the
 /// densest large one, has about 1300 people a km²; UN World Population
 /// Prospects).
@@ -128,14 +173,34 @@ const RANK_SIZE: (f64, f64) = (0.6, 1.6);
 /// times the median either way).
 const OUTPUT_SPREAD: f64 = 40.0;
 
+/// Checks `doc` in its selected year with every rule, reading the usual
+/// fields (see [`check_with`]).
+pub fn check(doc: &Document) -> Report {
+    check_with(doc, &Options::default())
+}
+
 /// Checks `doc` in its selected year. States are those of the political
 /// layer, whichever layer is being worked on: the units of a culture or
 /// religion layer are not states, and the rules here (capitals, output per
-/// person) are about states.
-pub fn check(doc: &Document) -> Report {
+/// person) are about states. A figure left blank is unknown and skipped; a
+/// figure of zero is taken as given.
+pub fn check_with(doc: &Document, options: &Options) -> Report {
     let mut r = Report::default();
     let year = doc.year;
     let areas = doc.areas_by_entity();
+    // the fields read: the one asked for, or the first usual one the world has
+    let pick = |asked: &Option<String>, usual: &[&str]| -> Option<String> {
+        match asked {
+            Some(k) => Some(k.clone()),
+            None => usual.iter().find(|k| doc.field_by_key(k).is_some()).map(|k| k.to_string()),
+        }
+    };
+    let (population_key, gdp_key) = (pick(&options.population, &POPULATION_KEYS), pick(&options.gdp, &GDP_KEYS));
+    r.population_field.clone_from(&population_key);
+    r.gdp_field.clone_from(&gdp_key);
+    let population_keys: Vec<&str> = population_key.iter().map(String::as_str).collect();
+    let gdp_keys: Vec<&str> = gdp_key.iter().map(String::as_str).collect();
+    let (population_keys, gdp_keys) = (&population_keys[..], &gdp_keys[..]);
     let number = |e: EntityId, keys: &[&str]| -> Option<f64> { keys.iter().find_map(|k| doc.num_value(e, k, &areas)) };
     let alive = |kind: EntityKind| -> Vec<EntityId> {
         // the political layer's countries; cities wherever they are
@@ -161,7 +226,12 @@ pub fn check(doc: &Document) -> Report {
         (land, doc.owner_at_in(POLITICAL, f, year).and_then(country_of))
     };
     let mut found: Vec<Finding> = Vec::new();
-    let mut push = |severity, topic, rule, subject, text: String| found.push(Finding { severity, topic, rule, subject, text });
+    let skipped = |rule: &str| options.skip.iter().any(|k| k == rule);
+    let mut push = |severity, topic, rule: &'static str, subject, text: String| {
+        if !skipped(rule) {
+            found.push(Finding { severity, topic, rule, subject, text });
+        }
+    };
 
     // places
     let mut city_country: HashMap<EntityId, Option<EntityId>> = HashMap::new();
@@ -192,6 +262,11 @@ pub fn check(doc: &Document) -> Report {
                     push(Severity::Doubt, Topic::Place, "capital_outside", Some(e), format!("“{}”的首都“{}”不在本国土地上（流亡政府或飞地时如此）", x.name, name(cap)));
                 }
             }
+            Some(cap) if doc.entities.contains_key(&cap) => {
+                // the capital named, but not standing in the year shown
+                let when = year.map_or_else(String::new, |y| format!("在 {y} 年"));
+                push(Severity::Conflict, Topic::Records, "capital_not_in_year", Some(e), format!("“{}”的首都“{}”{when}并不存在：可为这段年份另设首都，或调整这座城市的起止年份", x.name, name(cap)));
+            }
             _ if !inside.is_empty() => {
                 push(Severity::Note, Topic::Place, "no_capital", Some(e), format!("“{}”有 {} 座城市，但没有指定首都", x.name, inside.len()));
             }
@@ -199,23 +274,63 @@ pub fn check(doc: &Document) -> Report {
         }
     }
 
+    // agreements whose parties are not there in the year shown
+    if let Some(dip) = &doc.diplomacy {
+        for a in dip.records.values().filter(|a| a.visible(year)) {
+            for p in &a.parties {
+                let here = doc.entities.get(p).is_some_and(|x| x.exists_in(year));
+                if !here {
+                    let who = doc.entities.get(p).map_or_else(|| "已删除的国家".to_string(), |x| format!("“{}”", x.name));
+                    let when = year.map_or_else(String::new, |y| format!("{y} 年"));
+                    push(Severity::Conflict, Topic::Records, "agreement_party_absent", Some(*p).filter(|p| doc.entities.contains_key(p)), format!("外交关系“{}”在{when}仍有效，其中{who}此时并不存在：可调整关系的起止年份", a.name));
+                }
+            }
+        }
+    }
+
     // people
     let mut per_head: Vec<(EntityId, f64)> = Vec::new();
     for &e in countries.iter().chain(&cities) {
-        for (keys, what) in [(&POPULATION_KEYS[..], "人口"), (&GDP_KEYS[..], "经济总量")] {
+        for (keys, what) in [(population_keys, "人口"), (gdp_keys, "经济总量")] {
             if number(e, keys).is_some_and(|v| v < 0.0) {
                 push(Severity::Conflict, Topic::People, "negative", Some(e), format!("“{}”的{what}是负数", name(e)));
             }
         }
     }
-    r.populated = countries.iter().chain(&cities).filter(|e| number(**e, &POPULATION_KEYS).is_some()).count();
+    // blank (not known) and zero (no one) are different answers
+    let all: Vec<EntityId> = countries.iter().chain(&cities).copied().collect();
+    r.populated = all.iter().filter(|e| number(**e, population_keys).is_some()).count();
+    r.unfilled = all.len() - r.populated;
+    r.zeros = all.iter().filter(|e| number(**e, population_keys) == Some(0.0)).count();
+    if all.len() >= 4 && r.populated > 0 && r.unfilled * 2 > all.len() {
+        push(
+            Severity::Note,
+            Topic::People,
+            "unfilled_population",
+            None,
+            format!("{} 个国家与城市中有 {} 个没有填写人口；人口的规则只查填了的，留空表示未知，0 表示无人", all.len(), r.unfilled),
+        );
+    }
+    for &e in &cities {
+        if number(e, population_keys) == Some(0.0) {
+            push(Severity::Note, Topic::People, "zero_population", Some(e), format!("城市“{}”的人口填为 0；已废弃的城市可设结束年份，不知道人数时请留空", name(e)));
+        }
+    }
     for &e in &countries {
         let x = &doc.entities[&e];
         let area = areas.get(&e).copied().unwrap_or(0.0);
-        let people = number(e, &POPULATION_KEYS).filter(|p| *p > 0.0);
-        let mut sizes: Vec<f64> = cities.iter().filter(|c| city_country.get(c) == Some(&Some(e))).filter_map(|c| number(*c, &POPULATION_KEYS)).filter(|p| *p > 0.0).collect();
+        let recorded = number(e, population_keys);
+        let people = recorded.filter(|p| *p > 0.0);
+        let mut sizes: Vec<f64> = cities.iter().filter(|c| city_country.get(c) == Some(&Some(e))).filter_map(|c| number(*c, population_keys)).filter(|p| *p > 0.0).collect();
         sizes.sort_by(|a, b| b.total_cmp(a));
         let in_cities: f64 = sizes.iter().sum();
+        if recorded == Some(0.0) {
+            if in_cities > 0.0 {
+                push(Severity::Conflict, Topic::People, "zero_population", Some(e), format!("“{}”的人口填为 0，但其城市共有 {} 人；不知道人数时请留空", x.name, round(in_cities)));
+            } else {
+                push(Severity::Note, Topic::People, "zero_population", Some(e), format!("“{}”的人口填为 0（无人居住）；不知道人数时请留空", x.name));
+            }
+        }
         if let Some(people) = people {
             if in_cities > people * 1.0001 {
                 push(Severity::Conflict, Topic::People, "cities_exceed_country", Some(e), format!("“{}”的城市共有 {} 人，多于全国人口 {}", x.name, round(in_cities), round(people)));
@@ -225,7 +340,7 @@ pub fn check(doc: &Document) -> Report {
             if area > 5000.0 && people / area > DENSEST {
                 push(Severity::Doubt, Topic::People, "density", Some(e), format!("“{}”每平方千米 {:.0} 人，地球上面积超过 5000 km² 的国家最稠密的约 1300 人", x.name, people / area));
             }
-            if let Some(gdp) = number(e, &GDP_KEYS).filter(|g| *g > 0.0) {
+            if let Some(gdp) = number(e, gdp_keys).filter(|g| *g > 0.0) {
                 per_head.push((e, gdp / people));
             }
         }
@@ -246,7 +361,7 @@ pub fn check(doc: &Document) -> Report {
 
     // economy: output per person against the rest of the world (the unit
     // of the figures does not matter)
-    r.with_gdp = countries.iter().filter(|e| number(**e, &GDP_KEYS).is_some()).count();
+    r.with_gdp = countries.iter().filter(|e| number(**e, gdp_keys).is_some()).count();
     if per_head.len() >= 4 {
         let mut v: Vec<f64> = per_head.iter().map(|p| p.1).collect();
         v.sort_by(f64::total_cmp);
@@ -265,7 +380,7 @@ pub fn check(doc: &Document) -> Report {
         r.climate = true;
         let class = |p: LonLat| koppen::CODES[s.value(climate::index(p), Field::Koppen, Period::Annual).round().clamp(0.0, 29.0) as usize];
         for &c in &cities {
-            let (Some(p), Some(people)) = (doc.entities[&c].pos, number(c, &POPULATION_KEYS)) else { continue };
+            let (Some(p), Some(people)) = (doc.entities[&c].pos, number(c, population_keys)) else { continue };
             let code = class(p);
             if code.starts_with('E') && people >= 100_000.0 {
                 push(Severity::Doubt, Topic::Climate, "polar_city", Some(c), format!("城市“{}”有 {} 人，气候为 {code}（极地）；地球上这样的城市只有寥寥几座，靠矿产或港口维持", name(c), round(people)));
@@ -290,7 +405,7 @@ pub fn check(doc: &Document) -> Report {
         }
         for (&e, &(all, polar)) in &cells {
             let area = areas.get(&e).copied().unwrap_or(0.0);
-            let Some(people) = number(e, &POPULATION_KEYS) else { continue };
+            let Some(people) = number(e, population_keys) else { continue };
             if all > 0.0 && polar / all > 0.5 && area > 0.0 && people / area > 20.0 {
                 push(Severity::Doubt, Topic::Climate, "polar_density", Some(e), format!("“{}”过半国土是苔原或冰原，却每平方千米 {:.0} 人；地球上这样的地方每平方千米不到 1 人", name(e), people / area));
             }
@@ -412,6 +527,55 @@ mod tests {
         let class = d.climate.as_ref().unwrap().shown().unwrap().value(climate::index(far), Field::Koppen, Period::Annual) as usize;
         assert!(koppen::CODES[class].starts_with('E'), "the far north came out {}", koppen::CODES[class]);
         assert!(r.findings.iter().any(|f| f.rule == "polar_city" && f.subject == Some(city)), "{:?}", r.findings);
+    }
+
+    #[test]
+    fn blank_is_unknown_and_zero_is_no_one() {
+        let mut d = world();
+        let mut countries: Vec<EntityId> = d.entities.iter().filter(|(_, x)| x.kind == EntityKind::Country).map(|(id, _)| *id).collect();
+        countries.sort();
+        let cap = d.entities[&countries[0]].capital.expect("a capital");
+        // the first country given as empty, though its capital has people
+        set(&mut d, countries[0], "population", 0.0);
+        set(&mut d, cap, "population", 20_000.0);
+        // the second left blank: nothing is said of it
+        let r = check(&d);
+        let about = |rule: &str, e: EntityId| r.findings.iter().find(|f| f.rule == rule && f.subject == Some(e)).map(|f| f.severity);
+        assert_eq!(about("zero_population", countries[0]), Some(Severity::Conflict));
+        assert_eq!(about("zero_population", countries[1]), None);
+        assert_eq!(r.zeros, 1);
+        assert_eq!(r.unfilled + r.populated, r.countries + r.cities);
+        assert!(r.findings.iter().any(|f| f.rule == "unfilled_population"), "most are blank");
+        assert_eq!(r.population_field.as_deref(), Some("population"));
+        // the rule switched off, and the population read from another field
+        let off = check_with(&d, &Options { skip: vec!["zero_population".into()], ..Options::default() });
+        assert!(off.findings.iter().all(|f| f.rule != "zero_population"));
+        set(&mut d, countries[0], "居民", 1e6);
+        let other = check_with(&d, &Options { population: Some("居民".into()), ..Options::default() });
+        assert_eq!(other.populated, 1);
+        assert!(other.findings.iter().all(|f| f.rule != "zero_population"));
+        assert!(RULES.iter().all(|(k, _, _)| !k.is_empty()));
+    }
+
+    #[test]
+    fn a_capital_or_an_ally_not_there_in_the_year_is_a_conflict() {
+        let mut d = world();
+        let mut countries: Vec<EntityId> = d.entities.iter().filter(|(_, x)| x.kind == EntityKind::Country).map(|(id, _)| *id).collect();
+        countries.sort();
+        let cap = d.entities[&countries[0]].capital.expect("a capital");
+        d.entities.get_mut(&cap).unwrap().founded = Some(1500);
+        // an agreement from 1400 with a country founded in 1450
+        d.entities.get_mut(&countries[2]).unwrap().founded = Some(1450);
+        d.save_agreement(None, crate::diplomacy::Agreement { name: "古盟".into(), parties: [countries[1], countries[2]].into(), from: Some(1400), ..Default::default() }).unwrap();
+        d.year = Some(1420);
+        let r = check(&d);
+        assert!(r.findings.iter().any(|f| f.rule == "capital_not_in_year" && f.subject == Some(countries[0])), "{:?}", r.findings);
+        assert!(r.findings.iter().any(|f| f.rule == "agreement_party_absent" && f.subject == Some(countries[2])), "{:?}", r.findings);
+        assert!(r.findings.iter().all(|f| !(f.rule == "agreement_party_absent" && f.subject == Some(countries[1]))));
+        // by 1520 both are there
+        d.year = Some(1520);
+        let r = check(&d);
+        assert!(r.findings.iter().all(|f| f.rule != "capital_not_in_year" && f.rule != "agreement_party_absent"), "{:?}", r.findings);
     }
 
     #[test]

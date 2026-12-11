@@ -12,7 +12,7 @@ use std::time::Instant;
 pub fn run(dir: &Path) -> Result<String, String> {
     let t = Instant::now();
     std::fs::create_dir_all(dir).map_err(|e| format!("无法创建输出文件夹 {}：{e}", dir.display()))?;
-    let mut out = vec![format!("Atlas Forge {} 自检", env!("CARGO_PKG_VERSION"))];
+    let mut out = vec![format!("Atlas Forge {} 自检", map_io::project::build_description())];
     // a world
     let (mut d, rep) = generate(&WorldSpec { seed: 7, countries: 10, rivers: 5, ..WorldSpec::default() })?;
     d.topo.validate()?;

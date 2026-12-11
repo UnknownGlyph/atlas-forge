@@ -43,6 +43,30 @@ fn fill_path(poly: &[[f64; 2]], c: [u8; 4]) -> String {
     format!(r#"<path d="{d}Z" fill="{}" fill-opacity="{:.3}" stroke="none"/>"#, col(c), c[3] as f32 / 255.0)
 }
 
+/// One layer of shapes as a group: its washes, lines, filled shapes and
+/// pixel marks.
+fn layer_group(o: &mut String, layer: &crate::scene::SceneLayer) {
+    let _ = writeln!(o, r#"<g class="layer" data-name="{}">"#, esc(&layer.name));
+    for p in &layer.polys {
+        let mut d = String::new();
+        for r in &p.rings {
+            for (i, q) in r.iter().enumerate() {
+                let _ = write!(d, "{}{:.2},{:.2}", if i == 0 { "M" } else { "L" }, q[0], q[1]);
+            }
+            d.push('Z');
+        }
+        let _ = writeln!(o, r#"<path d="{d}" fill="{}"{} stroke="none" fill-rule="evenodd"/>"#, col(p.fill), op(p.fill));
+    }
+    for l in &layer.lines {
+        let _ = writeln!(o, "{}", line_path(l));
+    }
+    for (poly, c) in &layer.fills {
+        let _ = writeln!(o, "{}", fill_path(poly, *c));
+    }
+    pixel_rects(o, &layer.pixels);
+    o.push_str("</g>\n");
+}
+
 fn pixel_rects(out: &mut String, marks: &[crate::scene::PixelMark]) {
     if marks.is_empty() { return; }
     out.push_str("<g shape-rendering=\"crispEdges\" stroke=\"none\">\n");
@@ -99,6 +123,14 @@ pub fn render(s: &Scene) -> String {
             let _ = writeln!(o, r#"<image id="hill-shading" x="0" y="0" width="{}" height="{}" href="data:image/png;base64,{}"/>"#, s.width, s.height, STANDARD.encode(png));
         }
     }
+    // the town plan over the land, under the lines
+    if !s.town.is_empty() {
+        o.push_str("<g id=\"town\">\n");
+        for layer in &s.town {
+            layer_group(&mut o, layer);
+        }
+        o.push_str("</g>\n");
+    }
     o.push_str("</g>\n<g id=\"lines\" fill=\"none\" stroke-linejoin=\"round\" stroke-linecap=\"round\">\n");
     for l in &s.lines {
         let _ = writeln!(o, "{}", line_path(l));
@@ -109,25 +141,7 @@ pub fn render(s: &Scene) -> String {
     pixel_rects(&mut o, &s.pixels);
     // the layers of drawn features, each a group of its own, the top one last
     for layer in &s.layers {
-        let _ = writeln!(o, r#"<g class="layer" data-name="{}">"#, esc(&layer.name));
-        for p in &layer.polys {
-            let mut d = String::new();
-            for r in &p.rings {
-                for (i, q) in r.iter().enumerate() {
-                    let _ = write!(d, "{}{:.2},{:.2}", if i == 0 { "M" } else { "L" }, q[0], q[1]);
-                }
-                d.push('Z');
-            }
-            let _ = writeln!(o, r#"<path d="{d}" fill="{}"{} stroke="none" fill-rule="evenodd"/>"#, col(p.fill), op(p.fill));
-        }
-        for l in &layer.lines {
-            let _ = writeln!(o, "{}", line_path(l));
-        }
-        for (poly, c) in &layer.fills {
-            let _ = writeln!(o, "{}", fill_path(poly, *c));
-        }
-        pixel_rects(&mut o, &layer.pixels);
-        o.push_str("</g>\n");
+        layer_group(&mut o, layer);
     }
     o.push_str("</g>\n<g id=\"cities\">\n");
     for (p, r, c) in &s.dots {

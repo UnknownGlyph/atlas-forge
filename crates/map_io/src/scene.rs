@@ -196,6 +196,11 @@ pub struct Scene {
     /// The terrain's hill shading over the land, a picture the size of
     /// the scene (straight-alpha RGBA): drawn over the areas, under the lines.
     pub shade: Option<Vec<u8>>,
+    /// The town plan of the year shown, as at the street scale on screen:
+    /// plots, then streets, then buildings, then the outlines of large
+    /// buildings. Drawn over the land and its shading, under the borders,
+    /// rivers and other lines. Items too small to see are left out.
+    pub town: Vec<SceneLayer>,
     pub lines: Vec<SceneLine>,
     pub labels: Vec<SceneLabel>,
     pub dots: Vec<(P2, f32, [u8; 4])>,
@@ -233,6 +238,7 @@ pub fn empty_scene(width: u32, height: u32, background: [u8; 4]) -> Scene {
         polys: vec![],
         glow: vec![],
         shade: None,
+        town: vec![],
         lines: vec![],
         labels: vec![],
         dots: vec![],
@@ -543,6 +549,7 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
     }
     // the bands: all the widest first, the narrowest last
     s.glow.sort_by(|a, b| b.width.total_cmp(&a.width));
+    s.town = town(doc, &m, k);
     for guide in doc.guides.iter().filter(|g| g.visible && g.include_export && g.valid()) {
         let path = geom::unwrap_path(&guide.path(o.lon0), None);
         add_line(&mut s, &path, guide.color, 1.0 * k);
@@ -1169,6 +1176,115 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
 }
 
 /// Draw the same optional surface rasters as the map, below linework.
+/// Below this many pixels across, a plot or a building is left out (as on
+/// screen); streets narrower than [`STREET_MIN_PX`] become hairlines while
+/// the ground is finer than [`HAIRLINE_M_PER_PX`], and are left out beyond.
+const PLOT_MIN_PX: f64 = 1.2;
+const BUILDING_MIN_PX: f64 = 2.0;
+const STREET_MIN_PX: f64 = 0.8;
+const HAIRLINE_M_PER_PX: f64 = 60.0;
+
+/// Metres of ground to a pixel of the image near `p` (the mean of the
+/// north–south and east–west scales).
+fn metres_per_px(m: &Mapper, p: map_core::LonLat, radius_km: f64) -> f64 {
+    let d: f64 = 1e-3;
+    let lat2 = if p.lat + d > 89.9 { p.lat - d } else { p.lat + d };
+    let coslat = p.lat.to_radians().cos().max(1e-3);
+    let at = |lon: f64, lat: f64| m.px([geom::wrap_lon(lon - m.lon0), lat]);
+    let a = at(p.lon, p.lat);
+    let dist = |b: P2| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt().max(1e-12);
+    let ground = radius_km * 1000.0 * d.to_radians();
+    let ns = ground / dist(at(p.lon, lat2));
+    let ew = ground / dist(at(p.lon + d / coslat, p.lat));
+    (ns * ew).sqrt()
+}
+
+/// The town plan of the document's year (see [`Scene::town`]).
+fn town(doc: &Document, m: &Mapper, k: f32) -> Vec<SceneLayer> {
+    use map_core::urban::StreetClass;
+    let plan = doc.urban();
+    if plan.is_empty() {
+        return vec![];
+    }
+    let (radius, year) = (doc.radius(), doc.year);
+    let shown = |from: Option<i32>, until: Option<i32>| map_core::symbol::in_years(from, until, year);
+    let darker = |c: [u8; 4], f: f32| [(f32::from(c[0]) * f) as u8, (f32::from(c[1]) * f) as u8, (f32::from(c[2]) * f) as u8, c[3]];
+    // the pieces of a ring set in pixels (split at the map's edge), when
+    // it is on the image and at least `min` pixels across
+    let image = [m.w, m.h];
+    let pieces = |rings: &[&[map_core::LonLat]], min: f64| -> Vec<Vec<Vec<P2>>> {
+        let rel: Vec<Vec<P2>> = rings.iter().map(|r| m.rel(&geom::unwrap_path(r, None))).collect();
+        let parts: Vec<Vec<Vec<P2>>> = split_strip(&rel).into_iter().map(|part| part.iter().map(|r| r.iter().map(|p| m.px(*p)).collect()).collect()).collect();
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for p in parts.iter().filter_map(|part| part.first()).flatten() {
+            b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+        }
+        let on_image = b[2] >= 0.0 && b[3] >= 0.0 && b[0] <= image[0] && b[1] <= image[1];
+        if !on_image || (b[2] - b[0]).max(b[3] - b[1]) < min {
+            return vec![];
+        }
+        parts
+    };
+    let layer = |name: &str| SceneLayer { name: name.into(), polys: vec![], lines: vec![], fills: vec![], pixels: vec![] };
+    let (mut ground, mut outlines) = (layer("城市街区"), layer("建筑轮廓"));
+    for p in plan.plots.values().filter(|p| p.ring.len() >= 3 && shown(p.from, p.until)) {
+        let mut rings: Vec<&[map_core::LonLat]> = vec![&p.ring];
+        rings.extend(p.holes.iter().filter(|h| h.len() >= 3).map(|h| h.as_slice()));
+        for rings in pieces(&rings, PLOT_MIN_PX) {
+            ground.polys.push(ScenePoly { fill: p.kind.color(), rings });
+        }
+    }
+    // streets: hairlines, then the casings, then the fills over them
+    let (mut hairlines, mut casings, mut fills) = (vec![], vec![], vec![]);
+    for st in plan.streets.values().filter(|s| s.pts.len() >= 2 && shown(s.from, s.until)) {
+        let mpp = metres_per_px(m, st.pts[0], radius);
+        let w = st.width / mpp;
+        let (fill, casing) = st.class.colors();
+        if w < STREET_MIN_PX && !(st.class <= StreetClass::Street && mpp < HAIRLINE_M_PER_PX) {
+            continue;
+        }
+        for piece in split_polyline(&m.rel(&geom::unwrap_path(&st.pts, None))) {
+            let pts: Vec<P2> = piece.iter().map(|p| m.px(*p)).collect();
+            if pts.len() < 2 || !pts.iter().any(|p| p[0] >= -w && p[1] >= -w && p[0] <= image[0] + w && p[1] <= image[1] + w) {
+                continue;
+            }
+            if w < STREET_MIN_PX {
+                // too narrow to show its width: a hairline, fainter farther out
+                let fade = (1.0 - mpp / HAIRLINE_M_PER_PX).clamp(0.2, 0.9) as f32;
+                hairlines.push(SceneLine { color: faded(casing, fade), width: k, pts, dash: None });
+                continue;
+            }
+            if w > 2.5 {
+                casings.push(SceneLine { color: casing, width: w as f32 + 1.6 * k, pts: pts.clone(), dash: None });
+            }
+            fills.push(SceneLine { color: fill, width: w as f32, pts, dash: None });
+        }
+    }
+    ground.lines.extend(hairlines);
+    ground.lines.extend(casings);
+    ground.lines.extend(fills);
+    for b in plan.buildings.values().filter(|b| b.ring.len() >= 3 && shown(b.from, b.until)) {
+        // taller buildings a little darker
+        let f = 1.0 - f32::from(b.levels.min(20)) * 0.012;
+        let c = b.usage.color();
+        for rings in pieces(&[&b.ring], BUILDING_MIN_PX) {
+            let Some(ring) = rings.into_iter().next() else { continue };
+            let wide = {
+                let (x0, x1) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[0]), b.max(p[0])));
+                let (y0, y1) = ring.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), p| (a.min(p[1]), b.max(p[1])));
+                (x1 - x0).max(y1 - y0) > 10.0
+            };
+            if wide {
+                let mut closed = ring.clone();
+                closed.push(ring[0]);
+                outlines.lines.push(SceneLine { color: darker(c, 0.7 * f), width: k, pts: closed, dash: None });
+            }
+            ground.fills.push((ring, darker(c, f)));
+        }
+    }
+    [ground, outlines].into_iter().filter(|l| !(l.polys.is_empty() && l.lines.is_empty() && l.fills.is_empty())).collect()
+}
+
 fn surface_shading(doc: &Document, m: &Mapper) -> Option<Vec<u8>> {
     let k = doc.style.hillshade.clamp(0.0, 1.0);
     let mut base = doc.terrain.as_ref().filter(|_| k > 0.).map(|t| {
@@ -2156,5 +2272,67 @@ mod tests {
         for p in &parts {
             assert!(geom::ring_is_simple(&p[0]));
         }
+    }
+
+    /// A town exported: its plots (with their holes), streets at their
+    /// width in metres and buildings, in the year shown, close up; nothing
+    /// of it on a map of the world; a street across the date line in two
+    /// pieces; and the same in PNG, SVG and PDF.
+    #[test]
+    fn a_town_plan_is_exported_at_its_scale_and_year() {
+        use map_core::geom::LonLat;
+        use map_core::urban::{Building, Plot, PlotKind, Street, StreetClass, Use};
+        let mut d = Document::default();
+        let at = |x: f64, y: f64| LonLat::new(x * 1e-3, y * 1e-3);
+        let mut block = Plot::new(vec![at(0.0, 0.0), at(4.0, 0.0), at(4.0, 4.0), at(0.0, 4.0)], PlotKind::Park);
+        block.holes.push(vec![at(1.0, 1.0), at(1.0, 2.0), at(2.0, 2.0), at(2.0, 1.0)]);
+        d.urban_mut().add_plot(block);
+        let mut main = Street::new(vec![at(-1.0, 5.0), at(5.0, 5.0)], StreetClass::Avenue);
+        main.width = 20.0;
+        d.urban_mut().add_street(main);
+        let house = |x: f64| vec![at(x, 6.0), at(x + 0.5, 6.0), at(x + 0.5, 6.5), at(x, 6.5)];
+        d.urban_mut().add_building(Building::new(house(0.0), 3, Use::Housing));
+        let mut old = Building::new(house(2.0), 2, Use::Shops);
+        old.until = Some(1700);
+        d.urban_mut().add_building(old);
+        let theme = map_core::theme::evaluate(&d);
+        // about 1.3 km across 1200 px (bounds in projected radians): about a metre a pixel
+        let r = |deg: f64| deg.to_radians();
+        let close = ExportOptions { width: 1200, height: 1200, projection: Projection::Equirectangular, bounds: Some([r(-0.004), r(-0.004), r(0.008), r(0.008)]), graticule: false, ..Default::default() };
+        d.year = Some(1800);
+        let s = build_scene(&d, &theme, &close);
+        assert!(!s.town.is_empty(), "the town is in the scene");
+        let ground = &s.town[0];
+        let plot = ground.polys.iter().find(|p| p.fill == PlotKind::Park.color()).expect("the park");
+        assert_eq!(plot.rings.len(), 2, "the park keeps its hole");
+        let mpp = metres_per_px(&Mapper::new(&close), at(0.0, 5.0), d.radius());
+        let fill = ground.lines.iter().find(|l| l.color == StreetClass::Avenue.colors().0).expect("the avenue");
+        assert!((f64::from(fill.width) - 20.0 / mpp).abs() < 0.05 * 20.0 / mpp, "{} px for 20 m at {mpp} m/px", fill.width);
+        assert!(ground.lines.iter().any(|l| l.color == StreetClass::Avenue.colors().1 && l.width > fill.width), "its casing under it");
+        assert_eq!(ground.fills.len(), 1, "the house of 1800, not the shop gone in 1700");
+        // before 1700 both stand
+        d.year = Some(1650);
+        assert_eq!(build_scene(&d, &theme, &close).town[0].fills.len(), 2);
+        // the street scale from the town's own layer order: plots, streets, buildings, outlines
+        let svg = crate::svg::render(&s);
+        let (town, lines) = (svg.find("id=\"town\"").expect("a town group"), svg.find("id=\"lines\"").unwrap());
+        assert!(town < lines, "the town under the borders and rivers");
+        crate::png::render(&s, None).unwrap();
+        assert!(!crate::pdf::render(&s, None).is_empty());
+        // the whole world: the town is far too small to see
+        let world = ExportOptions { width: 1600, height: 800, ..Default::default() };
+        assert!(build_scene(&d, &theme, &world).town.is_empty());
+        // across the date line: one street in two pieces, one on each side
+        let mut e = Document::default();
+        let mut cross = Street::new(vec![LonLat::new(179.999, 0.0), LonLat::new(-179.999, 0.0)], StreetClass::Avenue);
+        cross.width = 30.0;
+        e.urban_mut().add_street(cross);
+        // (the map's right edge: the piece east of the line is at its far left)
+        let seam = ExportOptions { width: 1000, height: 500, projection: Projection::Equirectangular, bounds: Some([r(179.99), r(-0.005), r(180.0), r(0.005)]), lon0: 0.0, graticule: false, ..Default::default() };
+        let s = build_scene(&e, &map_core::theme::evaluate(&e), &seam);
+        let pieces: Vec<&SceneLine> = s.town[0].lines.iter().filter(|l| l.color == StreetClass::Avenue.colors().0).collect();
+        assert_eq!(pieces.len(), 1, "the piece on this side of the line");
+        let edge = PixelMap::new(&seam).px(LonLat::new(179.99999, 0.0))[0];
+        assert!(pieces[0].pts.iter().all(|p| p[0] > edge - 60.0 && p[0] <= edge + 0.5), "stops at the map's edge ({edge}): {:?}", pieces[0].pts);
     }
 }

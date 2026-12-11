@@ -47,8 +47,9 @@ fn report(info: &std::panic::PanicHookInfo, thread: &str) -> String {
     let at = info.location().map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column())).unwrap_or_else(|| "(unknown location)".into());
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     format!(
-        "Atlas Forge {} crashed\nunix time: {secs}\nos: {} {}\nthread: {thread}\nmessage: {msg}\nat: {at}\n\nbacktrace:\n{}\n",
+        "Atlas Forge {}{} crashed\nunix time: {secs}\nos: {} {}\nthread: {thread}\nmessage: {msg}\nat: {at}\n\nbacktrace:\n{}\n",
         env!("CARGO_PKG_VERSION"),
+        map_io::project::build_commit().map(|c| format!(" ({c})")).unwrap_or_default(),
         std::env::consts::OS,
         std::env::consts::ARCH,
         std::backtrace::Backtrace::force_capture()

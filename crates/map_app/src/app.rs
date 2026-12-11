@@ -908,7 +908,15 @@ impl App {
         match map_io::project::save_snapshot(&path, &self.doc, 3) {
             Ok(bytes) => {
                 let size = bytes.len();
-                self.set_status(crate::trf!("已保存 {}（{:.1} KB，{:.0} ms）", path.display(), size as f64 / 1024.0, t.elapsed().as_secs_f64() * 1e3), false);
+                let (kb, ms) = (size as f64 / 1024.0, t.elapsed().as_secs_f64() * 1e3);
+                // the format written (from the file's header), and whether released versions open it
+                let format = bytes.get(8..12).and_then(|b| b.try_into().ok()).map(u32::from_le_bytes).unwrap_or(0);
+                if map_io::project::released_can_read(format) {
+                    self.set_status(crate::trf!("已保存 {}（{:.1} KB，{:.0} ms）", path.display(), kb, ms), false);
+                } else {
+                    let brings = crate::i18n::tr(map_io::project::format_brings(format));
+                    self.set_status(crate::trf!("已保存 {}（{:.1} KB，{:.0} ms）。工程格式 {}（{}），已发布的版本都打不开", path.display(), kb, ms, format, brings), false);
+                }
                 self.note_recent(&path);
                 if let Err(e) = self.autosave.saved_project(&path, self.history.generation(), bytes) {
                     self.set_status(crate::trf!("已保存工程，保存点迁移仍待重试：{e}"),true);
@@ -1567,6 +1575,8 @@ impl App {
         self.query_window(ctx);
         self.names_window(ctx);
         self.plausibility_window(ctx);
+        self.poll_lasso(ctx);
+        self.poll_town(ctx);
         self.roads_window(ctx);
         self.geographic_guides_window(ctx);
         self.plugin_window(ctx);

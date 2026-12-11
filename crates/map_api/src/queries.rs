@@ -417,8 +417,9 @@ pub fn features(s: &Session, args: &Value, ctx: &Context) -> ApiResult {
     Ok(json!({"count": items.len(), "items": items}))
 }
 
-pub fn checks(s: &Session, ctx: &Context) -> ApiResult {
+pub fn checks(s: &Session, args: &Value, ctx: &Context) -> ApiResult {
     let d = s.view(ctx);
+    let options = plausibility_options(&d, args.get("plausibility"))?;
     let topology = match d.topo.validate() {
         Ok(()) => json!("ok"),
         Err(e) => json!(e),
@@ -448,20 +449,54 @@ pub fn checks(s: &Session, ctx: &Context) -> ApiResult {
         "lifespan_conflicts": conflicts,
         "unowned_land": {"pieces": unowned.len(), "area_km2": round(unowned.iter().map(|f| d.topo.face_area(*f, r)).sum())},
         "missing_values": missing,
-        "plausibility": plausibility(&d),
+        "plausibility": plausibility(&d, &options),
     }))
+}
+
+/// `plausibility: {population, gdp, skip}`: the fields read (keys of
+/// number fields) and the rules not checked.
+fn plausibility_options(d: &Document, v: Option<&Value>) -> Result<map_core::plausibility::Options, ApiError> {
+    use map_core::plausibility::{Options, RULES};
+    let mut o = Options::default();
+    let Some(v) = v.filter(|v| !v.is_null()) else { return Ok(o) };
+    let field = |k: &str| -> Result<Option<String>, ApiError> {
+        let Some(key) = v.get(k).filter(|x| !x.is_null()) else { return Ok(None) };
+        let key = key.as_str().ok_or_else(|| ApiError::BadRequest(format!("plausibility.{k} 应为字段的 key")))?;
+        if d.field_by_key(key).is_none() {
+            return Err(ApiError::BadRequest(format!("没有字段“{key}”；用 fields.list 查看")));
+        }
+        Ok(Some(key.to_string()))
+    };
+    o.population = field("population")?;
+    o.gdp = field("gdp")?;
+    if let Some(skip) = v.get("skip").filter(|x| !x.is_null()) {
+        let list = skip.as_array().ok_or_else(|| ApiError::BadRequest("plausibility.skip 应为规则名的数组".into()))?;
+        for k in list {
+            let k = k.as_str().ok_or_else(|| ApiError::BadRequest("plausibility.skip 应为规则名的数组".into()))?;
+            if !RULES.iter().any(|(rule, _, _)| *rule == k) {
+                return Err(ApiError::BadRequest(format!("没有规则“{k}”")));
+            }
+            o.skip.push(k.to_string());
+        }
+    }
+    Ok(o)
 }
 
 /// The plausibility check of the world in the request's year: rules of
 /// thumb on places, people, output and climate, the worst first.
-fn plausibility(d: &Document) -> Value {
-    let r = map_core::plausibility::check(d);
+fn plausibility(d: &Document, options: &map_core::plausibility::Options) -> Value {
+    let r = map_core::plausibility::check_with(d, options);
     json!({
         "summary": r.summary(),
         "countries": r.countries,
         "cities": r.cities,
+        "population_field": r.population_field,
+        "gdp_field": r.gdp_field,
         "with_population": r.populated,
+        "population_blank": r.unfilled,
+        "population_zero": r.zeros,
         "with_gdp": r.with_gdp,
+        "skipped": options.skip,
         "climate_checked": r.climate,
         "findings": r.findings.iter().map(|f| json!({
             "severity": f.severity.key(),

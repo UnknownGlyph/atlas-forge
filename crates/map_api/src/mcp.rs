@@ -55,7 +55,7 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             json!({"kind": {"type": "string", "enum": ["river", "route", "symbol", "area", "annotation"], "description": "只列这一类"}}),
             vec![],
         ),
-        ("checks_run", "checks.run", "检查：拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段，以及世界的合理性（plausibility：城市位置、人口与城市规模、人均经济总量、城市与气候是否相称，按 conflict、doubt、note 从重到轻，每条写出地球上的常见范围）。", json!({}), vec![]),
+        ("checks_run", "checks.run", "检查：拓扑是否有效、需确认的存续冲突、无主陆地、缺少数据的字段，以及世界的合理性（plausibility：城市位置、人口与城市规模、人均经济总量、城市与气候是否相称、首都与外交关系是否在所示年份存在，按 conflict、doubt、note 从重到轻，每条写出地球上的常见范围；人口留空为未知、0 为无人）。", json!({"plausibility": {"type": "object", "description": "可选：读哪个字段、跳过哪些规则", "properties": {"population": {"type": "string", "description": "人口字段的 key（默认 population、pop 或 人口）"}, "gdp": {"type": "string", "description": "经济总量字段的 key（默认 gdp）"}, "skip": {"type": "array", "items": {"type": "string"}, "description": "不检查的规则名"}}}}), vec![]),
         ("entity_neighbours", "entity.neighbours", "一个单位在该年与层的邻居（同一级）及共同边界长度（km）、在全部边界中的比例，海岸线长度与无主边界长度。规划领土变化、战争与扩张前先查。", json!({"id": int("实体 id"), "code": s("实体编号"), "name": s("实体名称（须唯一）")}), vec![]),
         ("entity_outline", "entity.outline", "一个单位领土的简化轮廓（经纬度，大块在前）、各块面积与一个必在其内的点；给 edit_transfer 的 polygon 前用它看形状。", json!({"id": int("实体 id"), "code": s("实体编号"), "name": s("实体名称（须唯一）"), "max_points": int("轮廓点数上限（默认 160，最多 2000）")}), vec![]),
         ("world_adjacency", "world.adjacency", "该年各顶层单位两两之间的共同边界长度：整张地图的邻接关系。", json!({}), vec![]),

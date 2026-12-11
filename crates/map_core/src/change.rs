@@ -23,6 +23,8 @@ pub struct ChangeSet {
     pub fields: BTreeSet<FieldId>,
     pub values: BTreeSet<(EntityId, FieldId)>,
     pub rivers: bool,
+    /// Streets, plots or buildings of the town plan.
+    pub urban: bool,
     /// Style, theme, metadata or current year.
     pub settings: bool,
     /// Rough number of bytes held only by the *old* state (what a snapshot
@@ -56,9 +58,11 @@ fn diff_map<K: Ord + Copy, V: PartialEq>(
         changed += 1;
     }
     if changed > 0 {
-        // copied tree nodes: at most one path per changed key, bounded by the tree size
+        // copied tree nodes: at most one path per changed key, and never
+        // more than the old tree itself (its leaves and the nodes above)
         let leaves = changed.min(a.len() / NODE_ENTRIES + 1);
-        *bytes += leaves * PATH_DEPTH * NODE_ENTRIES * std::mem::size_of::<(K, V)>();
+        let entries = (leaves * PATH_DEPTH * NODE_ENTRIES).min(a.len() + a.len() / NODE_ENTRIES + NODE_ENTRIES);
+        *bytes += entries * std::mem::size_of::<(K, V)>();
     }
 }
 
@@ -107,6 +111,26 @@ impl ChangeSet {
                 }
             }
         }
+        // the town plan: what the old state alone still holds of removed or
+        // replaced streets, plots and buildings (parts the two share are
+        // skipped by the diff)
+        let shared = match (&a.urban, &b.urban) {
+            (Some(x), Some(y)) => std::sync::Arc::ptr_eq(x, y),
+            (None, None) => true,
+            _ => false,
+        };
+        if !shared {
+            let empty = crate::urban::UrbanPlan::default();
+            let (ua, ub) = (a.urban.as_deref().unwrap_or(&empty), b.urban.as_deref().unwrap_or(&empty));
+            let (mut streets, mut plots, mut buildings) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
+            let ring = |r: &Vec<crate::geom::LonLat>| r.capacity() * std::mem::size_of::<crate::geom::LonLat>();
+            diff_map(&ua.streets, &ub.streets, &mut streets, &mut bytes, |s| ring(&s.pts) + s.name.capacity());
+            diff_map(&ua.plots, &ub.plots, &mut plots, &mut bytes, |p| {
+                ring(&p.ring) + p.holes.iter().map(ring).sum::<usize>() + p.holes.capacity() * std::mem::size_of::<Vec<crate::geom::LonLat>>() + p.name.capacity()
+            });
+            diff_map(&ua.buildings, &ub.buildings, &mut buildings, &mut bytes, |b| ring(&b.ring) + b.name.capacity());
+            c.urban = !(streets.is_empty() && plots.is_empty() && buildings.is_empty());
+        }
         c.settings = a.style != b.style || a.theme != b.theme || a.meta != b.meta || a.year != b.year;
         if let Some(old) = &a.climate {
             if b.climate.as_ref().is_none_or(|p| !std::sync::Arc::ptr_eq(old,p)) {
@@ -131,6 +155,7 @@ impl ChangeSet {
             && self.fields.is_empty()
             && self.values.is_empty()
             && !self.rivers
+            && !self.urban
             && !self.settings
     }
 
@@ -182,5 +207,55 @@ mod tests {
         s.style.border_width = 3.0;
         let c = ChangeSet::between(&a, &s);
         assert!(c.settings && c.faces.is_empty() && c.entities.is_empty());
+    }
+
+    #[test]
+    fn a_removed_town_plan_counts_what_only_the_old_state_holds() {
+        use crate::history::History;
+        use crate::urban::{Building, Use};
+        let mut a = grid_world(4, 3, 2, 1);
+        let footprint = |i: usize| {
+            let (x, y) = ((i % 100) as f64 * 1e-4, (i / 100) as f64 * 1e-4);
+            vec![LonLat::new(x, y), LonLat::new(x + 5e-5, y), LonLat::new(x + 5e-5, y + 5e-5), LonLat::new(x, y + 5e-5)]
+        };
+        for i in 0..10_000 {
+            a.urban_mut().add_building(Building::new(footprint(i), 3, Use::Housing));
+        }
+        let rings: usize = a.urban().buildings.values().map(|b| b.ring.capacity() * std::mem::size_of::<LonLat>()).sum();
+        // nothing changed: nothing retained
+        assert_eq!(ChangeSet::between(&a, &a.clone()).old_bytes, 0);
+        // the plan removed whole: at least every footprint is held by the old state
+        let mut gone = a.clone();
+        gone.urban = None;
+        let c = ChangeSet::between(&a, &gone);
+        assert!(c.urban && !c.is_empty());
+        assert!(c.old_bytes >= rings, "{} bytes counted for {rings} bytes of footprints", c.old_bytes);
+        // one building moved: about one footprint and the copied tree path, not the town
+        let mut one = a.clone();
+        let id = *one.urban().buildings.keys().next().unwrap();
+        one.urban_mut().buildings.get_mut(&id).unwrap().ring[0].lon += 1e-5;
+        let c = ChangeSet::between(&a, &one);
+        assert!(c.urban && c.old_bytes > 0 && c.old_bytes < rings / 10, "{} bytes for one building", c.old_bytes);
+        // the history drops the oldest whole-town replacements once over its budget
+        let mut history = History::default();
+        (history.budget_bytes, history.min_keep) = (rings * 3, 1);
+        let mut doc = a.clone();
+        let mut largest = 0;
+        for round in 0..6 {
+            let before = doc.clone();
+            let mut plan = crate::urban::UrbanPlan::default();
+            for i in 0..10_000 {
+                plan.add_building(Building::new(footprint(i + round), 2, Use::Housing));
+            }
+            doc.urban = Some(std::sync::Arc::new(plan));
+            let step = ChangeSet::between(&before, &doc).old_bytes;
+            largest = largest.max(step);
+            history.push("替换街区", before, &doc);
+            // over the budget by at most the steps it must keep
+            assert!(history.memory_bytes() <= (rings * 3).max(largest), "round {round}: {} bytes kept", history.memory_bytes());
+        }
+        // a whole town replaced costs about its footprints and its tree, no more
+        assert!(largest < rings * 3, "{largest} bytes for a town of {rings} bytes of footprints");
+        assert!(history.len() < 6 && !history.is_empty(), "{} steps kept", history.len());
     }
 }

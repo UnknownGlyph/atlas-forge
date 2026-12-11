@@ -61,7 +61,9 @@ impl App {
             return;
         }
         let o = self.export_options();
-        let key = format!("{o:?}|{}", self.history.generation());
+        // made again for another edit, board, year or layer (the year and
+        // layer change what is drawn without an edit)
+        let key = format!("{o:?}|{:?}", self.work_context());
         // a new picture when the page is out of date (one at a time)
         if self.page.shown.as_deref() != Some(key.as_str()) && self.page.job.is_none() {
             if o.width as u64 * o.height as u64 > MAX_PIXELS {

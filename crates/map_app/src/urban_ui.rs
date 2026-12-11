@@ -66,6 +66,17 @@ pub struct Preview {
     /// What it was laid out for: another map, board, year or layer makes it
     /// stale.
     context: WorkContext,
+    /// Whether it takes away what is inside first (as when laid out).
+    replace: bool,
+}
+
+/// A town being laid out in the background: its outline, what it is laid
+/// out for, and where it comes back.
+struct TownJob {
+    ring: Vec<LonLat>,
+    context: WorkContext,
+    replace: bool,
+    made: std::sync::mpsc::Receiver<Result<(urban::Fill, UrbanPlan, u128), String>>,
 }
 
 pub struct UrbanUi {
@@ -85,7 +96,17 @@ pub struct UrbanUi {
     pub replace: bool,
     pub selected: Option<UrbanRef>,
     pub preview: Option<Preview>,
+    /// A town being laid out (a newer outline replaces it).
+    job: Option<TownJob>,
     cache: RefCell<Cache>,
+}
+
+impl UrbanUi {
+    /// Whether a town is being laid out.
+    #[cfg(test)]
+    pub fn busy(&self) -> bool {
+        self.job.is_some()
+    }
 }
 
 impl Default for UrbanUi {
@@ -103,6 +124,7 @@ impl Default for UrbanUi {
             replace: true,
             selected: None,
             preview: None,
+            job: None,
             cache: RefCell::default(),
         }
     }
@@ -637,18 +659,23 @@ impl App {
         }
     }
 
-    /// Lays a town out in `ring` and shows it, not yet applied.
+    /// Lays a town out in `ring` in the background, to show it when it
+    /// comes back (not yet applied). A newer outline replaces one still
+    /// being laid out.
     pub fn preview_town(&mut self, ring: Vec<LonLat>) {
         let mut spec = self.urban.spec;
         spec.seed = seed_of(&ring) ^ self.urban.spec.seed;
         spec.limit = self.fill_limit();
         let mut existing = self.doc.urban().clone();
-        if self.urban.replace {
-            existing.clear_inside(&ring, self.doc.radius(), true, self.doc.year);
-        }
-        let t = std::time::Instant::now();
-        match urban::fill(&ring, self.doc.radius(), &spec, Some(&existing)) {
-            Ok(fill) => {
+        let (radius, replace, year) = (self.doc.radius(), self.urban.replace, self.doc.year);
+        let outline = ring.clone();
+        let (tx, made) = std::sync::mpsc::channel();
+        crate::perf_ui::spawn("街区生成预览", move || {
+            let t = std::time::Instant::now();
+            if replace {
+                existing.clear_inside(&outline, radius, true, year);
+            }
+            let out = urban::fill(&outline, radius, &spec, Some(&existing)).map(|fill| {
                 let mut plan = UrbanPlan::default();
                 for s in &fill.streets {
                     plan.add_street(s.clone());
@@ -659,9 +686,37 @@ impl App {
                 for b in &fill.buildings {
                     plan.add_building(b.clone());
                 }
+                (fill, plan, t.elapsed().as_millis())
+            });
+            let _ = tx.send(out);
+        });
+        self.urban.preview = None;
+        self.urban.job = Some(TownJob { ring, context: self.work_context(), replace, made });
+    }
+
+    /// Takes in a town laid out in the background: shown when it is still
+    /// for this map, board, year and layer, else laid out again. Called
+    /// every frame.
+    pub fn poll_town(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.urban.job else { return };
+        let made = match job.made.try_recv() {
+            Ok(made) => made,
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                ctx.request_repaint_after(std::time::Duration::from_millis(30));
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(crate::i18n::tr("预览生成意外中止").to_string()),
+        };
+        let Some(job) = self.urban.job.take() else { return };
+        if job.context != self.work_context() {
+            self.preview_town(job.ring);
+            return;
+        }
+        match made {
+            Ok((fill, plan, ms)) => {
                 let st = fill.stats;
-                self.set_status(crate::trf!("预览：{} 条街道、{} 个街区、{} 栋建筑，约 {} 人、{} 个岗位（{} ms）。在选项栏中应用或放弃", st.streets, st.blocks, st.buildings, st.people.round(), st.jobs.round(), t.elapsed().as_millis()), false);
-                self.urban.preview = Some(Preview { ring, fill, plan: Arc::new(plan), cache: RefCell::default(), context: self.work_context() });
+                self.set_status(crate::trf!("预览：{} 条街道、{} 个街区、{} 栋建筑，约 {} 人、{} 个岗位（{} ms）。在选项栏中应用或放弃", st.streets, st.blocks, st.buildings, st.people.round(), st.jobs.round(), ms), false);
+                self.urban.preview = Some(Preview { ring: job.ring, fill, plan: Arc::new(plan), cache: RefCell::default(), context: job.context, replace: job.replace });
             }
             Err(e) => self.set_status(crate::trf!("圈选生成：{e}"), true),
         }
@@ -676,8 +731,13 @@ impl App {
             self.set_status(crate::i18n::tr("地图、年份、分区层或画板已改变：已按现在的状态重新预览，确认后再应用"), true);
             return;
         }
+        if self.urban.job.is_some() {
+            self.set_status(crate::i18n::tr("预览仍在按新的设置生成，完成后再应用"), true);
+            return;
+        }
         let Some(p) = self.urban.preview.take() else { return };
-        let (ring, replace, r) = (p.ring.clone(), self.urban.replace, self.doc.radius());
+        // as laid out: taking away what is inside first if the preview did
+        let (ring, replace, r) = (p.ring.clone(), p.replace, self.doc.radius());
         let n = p.fill.len();
         let people = p.fill.stats.people;
         if self.edit("圈选生成街区", |d| {
@@ -770,6 +830,13 @@ impl App {
                     }
                     if ui.button(crate::i18n::tr("放弃")).clicked() {
                         self.urban.preview = None;
+                    }
+                }
+                if self.urban.job.is_some() {
+                    ui.spinner();
+                    ui.label(crate::i18n::tr("正在生成预览…"));
+                    if ui.button(crate::i18n::tr("放弃")).clicked() {
+                        self.urban.job = None;
                     }
                 }
             }

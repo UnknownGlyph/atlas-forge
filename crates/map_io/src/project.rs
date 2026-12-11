@@ -24,14 +24,12 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, String> {
         WorldBook::switch(&mut stored, ROOT, None)?;
     }
     validate_generated(&stored)?;
-    let mut version = content_version(&stored);
     if let Some(book) = &stored.book {
-        version = version.max(if book.worldview.is_some() { 8 } else { 5 });
         for board in book.boards.values().filter_map(|board| board.doc.as_deref()) {
             validate_generated(board)?;
-            version = version.max(content_version(board));
         }
     }
+    let version = stored_version(&stored);
     stored.format_version = version;
     let body = rmp_serde::to_vec_named(&stored).map_err(|e| format!("序列化失败: {e}"))?;
     let size = u32::try_from(body.len()).map_err(|_| "工程超过 LZ4 块格式可记录的长度")?;
@@ -47,6 +45,96 @@ pub fn to_bytes(doc: &Document) -> Result<Vec<u8>, String> {
     out.truncate(16 + written);
     out.shrink_to_fit();
     Ok(out)
+}
+
+/// The format a project switched to its root board is written in: the
+/// newest any of its boards needs.
+fn stored_version(stored: &Document) -> u32 {
+    let mut version = content_version(stored);
+    if let Some(book) = &stored.book {
+        version = version.max(if book.worldview.is_some() { 8 } else { 5 });
+        for board in book.boards.values().filter_map(|board| board.doc.as_deref()) {
+            version = version.max(content_version(board));
+        }
+    }
+    version
+}
+
+/// The format `doc` would be saved in (the lowest that holds all it has).
+pub fn required_format(doc: &Document) -> u32 {
+    let mut stored = doc.clone();
+    if stored.book.is_some() && WorldBook::switch(&mut stored, ROOT, None).is_err() {
+        return FORMAT_VERSION;
+    }
+    stored_version(&stored)
+}
+
+/// Released versions and the newest project format each reads.
+pub const RELEASES: &[(&str, u32)] = &[("0.2.1-alpha", 8), ("0.2.2-alpha", 9), ("0.2.3-alpha", 11), ("0.2.4-alpha", 11), ("0.2.5-alpha", 11)];
+
+/// The oldest release that opens a project of format `version`; none when
+/// only builds newer than every release do.
+pub fn oldest_release_reading(version: u32) -> Option<&'static str> {
+    RELEASES.iter().find(|(_, reads)| *reads >= version).map(|(name, _)| *name)
+}
+
+/// What first needed format `version` (see the handover notes).
+pub fn format_brings(version: u32) -> &'static str {
+    match version {
+        0..=1 => "基础地图",
+        2 => "气候数据",
+        3 | 4 => "自定义星图",
+        5 => "世界资料与画板",
+        6 => "平面画板、外交关系",
+        7 => "多体系统、天体模型",
+        8 => "世界观、环境、可视化",
+        9 => "实色笔触",
+        10 => "轨道方向与 J₂",
+        11 => "像素标志",
+        12 => "平滑边界",
+        _ => "城市平面（街道、地块、建筑）",
+    }
+}
+
+/// The commit this program was built from, when the build knew it.
+pub fn build_commit() -> Option<&'static str> {
+    option_env!("ATLAS_BUILD_COMMIT")
+}
+
+/// The newest format the release named like this program reads, when that
+/// is less than this build reads (a build from newer sources).
+pub fn release_reads_less() -> Option<u32> {
+    RELEASES.iter().find(|(name, _)| *name == env!("CARGO_PKG_VERSION")).map(|(_, reads)| *reads).filter(|reads| *reads < FORMAT_VERSION)
+}
+
+/// Whether some release opens a project of format `version`.
+pub fn released_can_read(version: u32) -> bool {
+    oldest_release_reading(version).is_some()
+}
+
+/// This program: its version, the commit it was built from when known,
+/// and the project formats it reads. A build newer than the release of the
+/// same number says so, with what that release reads.
+pub fn build_description() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    let commit = build_commit().map(|c| format!(" · {c}")).unwrap_or_default();
+    match release_reads_less() {
+        Some(reads) => format!("{version}{commit}（源码构建，读写工程格式 1–{FORMAT_VERSION}；发布版 {version} 只读到格式 {reads}）"),
+        None => format!("{version}{commit}（工程格式 1–{FORMAT_VERSION}）"),
+    }
+}
+
+/// A line for after saving: the format written, and, when releases cannot
+/// open it, what needs it and which ones can (none yet: a newer build).
+pub fn format_note(version: u32) -> String {
+    let newest = RELEASES.last().map_or(0, |(_, reads)| *reads);
+    if version <= newest {
+        return format!("工程格式 {version}");
+    }
+    match oldest_release_reading(version) {
+        Some(release) => format!("工程格式 {version}（{}；需要 {release} 或更新版本）", format_brings(version)),
+        None => format!("工程格式 {version}（{}；已发布的版本都打不开，需要同样新的构建）", format_brings(version)),
+    }
 }
 
 /// The oldest reader that can round-trip the data of one independent map.
@@ -258,6 +346,29 @@ pub fn load(path: &Path) -> Result<Document, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_format_written_and_who_can_read_it() {
+        use map_core::urban::{Building, Use};
+        use map_core::LonLat;
+        let mut d = Document::default();
+        assert_eq!(required_format(&d), 1);
+        d.urban_mut().add_building(Building::new(vec![LonLat::new(0.0, 0.0), LonLat::new(1e-4, 0.0), LonLat::new(1e-4, 1e-4)], 2, Use::Housing));
+        assert_eq!(required_format(&d), 13);
+        // the same number as in the saved file's header
+        let bytes = to_bytes(&d).unwrap();
+        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), required_format(&d));
+        // the releases: pixel marks (11) open from 0.2.3, town plans in none yet
+        assert_eq!(oldest_release_reading(11), Some("0.2.3-alpha"));
+        assert_eq!(oldest_release_reading(9), Some("0.2.2-alpha"));
+        assert_eq!(oldest_release_reading(13), None);
+        assert!(format_note(13).contains("城市平面") && format_note(13).contains("已发布的版本都打不开"));
+        assert_eq!(format_note(11), "工程格式 11");
+        // the build says what it reads; no release reads more than the source
+        assert!(build_description().contains(&format!("1–{FORMAT_VERSION}")), "{}", build_description());
+        assert!(RELEASES.iter().all(|(_, reads)| *reads <= FORMAT_VERSION));
+        assert!(RELEASES.windows(2).all(|w| w[0].1 <= w[1].1), "releases in order");
+    }
 
     #[test]
     fn invalid_uncompressed_lengths_are_rejected() {

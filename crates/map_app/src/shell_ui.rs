@@ -21,7 +21,13 @@ impl App {
             .default_width(360.0)
             .show(ctx, |ui| {
                 ui.heading("Atlas Forge");
-                ui.weak(format!("{} {} · {} {}", tr("版本"), env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
+                let commit = map_io::project::build_commit().map(|c| format!(" · {c}")).unwrap_or_default();
+                ui.weak(format!("{} {}{commit} · {} {}", tr("版本"), env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH));
+                // which projects it opens: a build from newer sources reads more than its release
+                ui.weak(crate::trf!("读写工程格式 1–{}", map_core::doc::FORMAT_VERSION));
+                if let Some(reads) = map_io::project::release_reads_less() {
+                    ui.weak(crate::trf!("源码构建：同名的发布版只读到格式 {}，用到更新内容的工程在发布版中打不开", reads));
+                }
                 ui.label(tr("为架空世界与历史地图而生的桌面地图创作软件"));
                 ui.separator();
                 ui.label(tr("软件采用 MIT 许可证。随附 Noto Sans SC 字体采用 SIL Open Font License 1.1。"));
