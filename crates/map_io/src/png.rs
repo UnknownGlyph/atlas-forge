@@ -128,6 +128,10 @@ pub fn render(s: &Scene, font: Option<&[u8]>) -> Result<Pixmap, String> {
     };
     // the sea, the bands along the coasts, then the land
     fill_polys(&mut pm, &s.polys[..s.polys.len().min(1)]);
+    // the sea's depth tints, over the sea, under the coast bands and the land
+    if let Some(px) = &s.under {
+        draw_picture(&mut pm, s.width, s.height, px)?;
+    }
     // (kept to the sea's outline: none spill past the map's edge)
     let sea = s.polys.first().and_then(|p| {
         let mut pb = PathBuilder::new();
@@ -152,12 +156,7 @@ pub fn render(s: &Scene, font: Option<&[u8]>) -> Result<Pixmap, String> {
     fill_polys(&mut pm, &s.polys[s.polys.len().min(1)..]);
     // the hill shading over the land
     if let Some(px) = &s.shade {
-        let mut img = Pixmap::new(s.width, s.height).ok_or("图片尺寸无效")?;
-        for (d, c) in img.data_mut().chunks_exact_mut(4).zip(px.chunks_exact(4)) {
-            let a = c[3] as u16;
-            d.copy_from_slice(&[(c[0] as u16 * a / 255) as u8, (c[1] as u16 * a / 255) as u8, (c[2] as u16 * a / 255) as u8, c[3]]);
-        }
-        pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        draw_picture(&mut pm, s.width, s.height, px)?;
     }
     let mut pixel_images = std::collections::HashMap::new();
     // the town plan over the land, under the lines
@@ -414,4 +413,15 @@ pub fn find_system_font() -> Option<Vec<u8>> {
         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
     ];
     CANDIDATES.iter().find_map(|p| std::fs::read(p).ok())
+}
+
+/// A picture the size of the scene (straight-alpha RGBA) over what is drawn.
+fn draw_picture(pm: &mut Pixmap, w: u32, h: u32, px: &[u8]) -> Result<(), String> {
+    let mut img = Pixmap::new(w, h).ok_or("图片尺寸无效")?;
+    for (d, c) in img.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(px.as_chunks::<4>().0) {
+        let a = c[3] as u16;
+        *d = [(c[0] as u16 * a / 255) as u8, (c[1] as u16 * a / 255) as u8, (c[2] as u16 * a / 255) as u8, c[3]];
+    }
+    pm.draw_pixmap(0, 0, img.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+    Ok(())
 }

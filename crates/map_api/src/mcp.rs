@@ -102,6 +102,27 @@ static TOOLS: LazyLock<Vec<Tool>> = LazyLock::new(|| {
             vec!["points"],
         ),
         (
+            "edit_generate_geography",
+            "edit.generate_geography",
+            "为已经画好的地图生成自然地理：陆地高程（大陆内部抬升、面向大洋的海岸内侧的山脉、内陆造山带、小岛中央的山峰，再经河流侵蚀）、海底（大陆架、陆坡、深海平原、海沟与洋中脊）、可选补充的主要河流，以及按新地形计算的逐月气候。海岸、湖泊、国界与已画的河流都不移动；山峰与火山符号、画成山形的线路、名称含“山”“岭”“高原”的斜线区域被当作山地，已画的河流刻出一路向下的河谷。完成后按标准地图分层设色显示（可用 style 指定）。结果给出最高、平均与最深的高度、山地比例、新增河流等。",
+            json!({"seed": {"type": "integer", "description": "随机种子（默认 1）"}, "detail": {"type": "string", "enum": ["coarse", "standard", "fine"], "description": "网格：coarse 1/2 度、standard 1/4 度（默认）、fine 1/8 度"}, "relief": num("山地多少，0.1–3（默认 1，约与地球相当）"), "peak_m": num("最高峰（米，默认 6000）"), "erosion": num("河流侵蚀 0–1（默认 0.7）"), "rivers": {"type": "integer", "description": "在没有画河流的大流域补上的主河道数（默认 0）"}, "climate": {"type": "boolean", "description": "按新地形计算气候（默认 true）"}, "style": {"type": "string", "enum": ["none", "hypsometric", "natural", "climate"], "description": "地形设色：none 政区、hypsometric 分层设色、natural 自然色、climate 气候类型（默认：原为 none 时改为 hypsometric）"}}),
+            vec![],
+        ),
+        (
+            "edit_set_style",
+            "edit.set_style",
+            "改地图样式的任意部分：style 为样式对象的局部（JSON 合并补丁，只写要改的字段，null 恢复可空字段），如 {\"ocean\": [120,160,200,255], \"coast_width\": 1.5, \"tone\": [240,225,190,255], \"tone_mix\": 0.3, \"relief\": {\"mode\": \"natural\"}}。颜色为 [r,g,b,a]。未知字段报错。返回改后的完整样式。可先用空对象 {} 读出当前样式与全部字段。",
+            json!({"style": {"type": "object", "description": "要改的样式字段"}}),
+            vec!["style"],
+        ),
+        (
+            "edit_set_relief",
+            "edit.set_relief",
+            "设定地图的地形设色（需要地形）：mode 为 none（政区）、hypsometric（按海拔分层设色：低地绿、高原黄褐、高山棕、雪峰白）、natural（按各地气候推出的地表色）、climate（柯本气候分类）；opacity 为盖住国家颜色的程度，sea 为海洋是否按水深设色，hillshade 为晕渲强度。",
+            json!({"mode": {"type": "string", "enum": ["none", "hypsometric", "natural", "climate"]}, "opacity": num("0–1"), "sea": {"type": "boolean"}, "hillshade": num("0–1")}),
+            vec![],
+        ),
+        (
             "edit_draw_land",
             "edit.draw_land",
             "画一块陆地：多边形内的海变成陆地；给 country 时这块陆地（连同其中的无主陆地）归它，不给则为无主陆地。用于从零创建大陆与国家的领土。多边形不能自相交。",
@@ -217,6 +238,11 @@ fn read_only(op: &str) -> bool {
 /// The tools for a model's function calling: name, description and the
 /// JSON schema of the arguments (with `year` and `layer`), shared by the
 /// MCP server and the application's assistant.
+/// Every operation the tools reach (with `automation.capabilities`).
+pub fn operations() -> Vec<&'static str> {
+    TOOLS.iter().map(|t| t.1).chain(["automation.capabilities"]).collect()
+}
+
 pub fn tool_specs() -> Vec<Value> {
     TOOLS.iter()
         .map(|(name, op, desc, props, required)| {

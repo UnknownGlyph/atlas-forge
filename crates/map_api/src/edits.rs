@@ -154,6 +154,23 @@ fn set_visibility(doc: &mut Document, args: &Value) -> ApiResult {
     Ok(json!({"labels": doc.style.show_labels, "cities": doc.style.show_cities, "group": group}))
 }
 
+/// A JSON merge patch (RFC 7386): objects merged key by key, `null`
+/// clearing, anything else replacing.
+fn merge_patch(target: &mut Value, patch: &Value) {
+    match (target, patch) {
+        (Value::Object(t), Value::Object(p)) => {
+            for (k, v) in p {
+                if v.is_null() {
+                    t.insert(k.clone(), Value::Null);
+                } else {
+                    merge_patch(t.entry(k.clone()).or_insert(Value::Null), v);
+                }
+            }
+        }
+        (t, p) => *t = p.clone(),
+    }
+}
+
 fn field_value(kind: FieldKind, value: &Value) -> Result<Option<FieldValue>, ApiError> {
     if value.is_null() { return Ok(None); }
     let typed = match kind {
@@ -362,6 +379,73 @@ impl Session {
                     "km2": made.km2.round(), "entity": made.entity.map(|e| e.0), "line": made.line.map(|l| l.0)});
                 d = made.doc;
                 (result, format!("{when}，速写：{}", made.summary))
+            }
+            "edit.generate_geography" => {
+                use map_core::geogen::{self, GeoSpec};
+                use map_core::relief::ReliefMode;
+                let num = |k: &str| args.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
+                let base = GeoSpec::default();
+                let per_degree = match args.get("detail").and_then(Value::as_str).unwrap_or("standard") {
+                    "standard" => 4,
+                    "fine" => 8,
+                    "coarse" => 2,
+                    other => return Err(ApiError::BadRequest(format!("detail 只能是 coarse、standard 或 fine，不是“{other}”"))),
+                };
+                let spec = GeoSpec {
+                    seed: args.get("seed").and_then(Value::as_u64).unwrap_or(base.seed),
+                    per_degree,
+                    relief: num("relief").unwrap_or(base.relief).clamp(0.1, 3.0),
+                    peak_m: num("peak_m").unwrap_or(base.peak_m).clamp(200.0, 20_000.0),
+                    erosion: num("erosion").unwrap_or(base.erosion).clamp(0.0, 1.0),
+                    rivers: args.get("rivers").and_then(Value::as_u64).unwrap_or(0).min(100) as usize,
+                    climate: bool_arg(args, "climate")?.unwrap_or(true),
+                };
+                let style = match args.get("style").and_then(Value::as_str) {
+                    None => None,
+                    Some(k) => Some(ReliefMode::from_key(k).ok_or_else(|| ApiError::BadRequest(format!("style 只能是 none、hypsometric、natural 或 climate，不是“{k}”")))?),
+                };
+                let (mut made, report) = geogen::generate(&d, &spec).map_err(ApiError::BadRequest)?;
+                match style {
+                    Some(m) => made.style.relief.mode = m,
+                    None if made.style.relief.mode == ReliefMode::None => made.style.relief.mode = ReliefMode::Hypsometric,
+                    None => {}
+                }
+                let summary = report.summary();
+                let mut result = serde_json::to_value(&report).unwrap_or(Value::Null);
+                result["style"] = json!(made.style.relief.mode.key());
+                d = made;
+                (result, format!("{when}，生成地理：{summary}"))
+            }
+            "edit.set_style" => {
+                let patch = args.get("style").filter(|v| v.is_object()).ok_or_else(|| ApiError::BadRequest("style 须为对象（样式字段的局部）".into()))?;
+                let mut now = serde_json::to_value(&d.style).map_err(|e| ApiError::Failed(e.to_string()))?;
+                let unknown: Vec<&String> = patch.as_object().into_iter().flatten().map(|(k, _)| k).filter(|k| now.get(k.as_str()).is_none()).collect();
+                if !unknown.is_empty() {
+                    let fields: Vec<&String> = now.as_object().into_iter().flatten().map(|(k, _)| k).collect();
+                    return Err(ApiError::BadRequest(format!("未知的样式字段 {}；可用：{}", unknown.iter().map(|k| k.as_str()).collect::<Vec<_>>().join("、"), fields.iter().map(|k| k.as_str()).collect::<Vec<_>>().join("、"))));
+                }
+                merge_patch(&mut now, patch);
+                d.style = serde_json::from_value(now).map_err(|e| ApiError::BadRequest(format!("样式无效：{e}")))?;
+                let changed: Vec<String> = patch.as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect();
+                (json!({"style": serde_json::to_value(&d.style).unwrap_or(Value::Null), "changed": changed}), format!("{when}，地图样式：{}", if changed.is_empty() { "未改".to_string() } else { changed.join("、") }))
+            }
+            "edit.set_relief" => {
+                use map_core::relief::ReliefMode;
+                if let Some(k) = args.get("mode").and_then(Value::as_str) {
+                    d.style.relief.mode = ReliefMode::from_key(k).ok_or_else(|| ApiError::BadRequest(format!("mode 只能是 none、hypsometric、natural 或 climate，不是“{k}”")))?;
+                }
+                if let Some(x) = args.get("opacity").and_then(Value::as_f64) {
+                    d.style.relief.opacity = x.clamp(0.0, 1.0) as f32;
+                }
+                if let Some(b) = bool_arg(args, "sea")? {
+                    d.style.relief.sea = b;
+                }
+                if let Some(x) = args.get("hillshade").and_then(Value::as_f64) {
+                    d.style.hillshade = x.clamp(0.0, 1.0) as f32;
+                }
+                let r = &d.style.relief;
+                let result = json!({"mode": r.mode.key(), "opacity": r.opacity, "sea": r.sea, "hillshade": d.style.hillshade, "terrain": d.terrain.is_some()});
+                (result, format!("{when}，地形设色：{}", r.mode.label()))
             }
             "edit.add_river" => {
                 let pts = points(args, "points")?;

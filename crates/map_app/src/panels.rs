@@ -1273,6 +1273,15 @@ impl App {
                 Ok(())
             });
         }
+        if self.doc.paper.is_none() {
+            ui.separator();
+            if self.doc.terrain.is_some() {
+                self.relief_controls(ui);
+            }
+            if ui.button(crate::i18n::tr("生成地理…")).on_hover_text(crate::i18n::tr("为已经画好的地图生成地形、海底、河流与气候：海岸、国界与已画的河流都不移动；按标准地图分层设色。")).clicked() {
+                self.run(crate::actions::Act::Geography);
+            }
+        }
         if (self.doc.style.clone(), self.doc.meta.clone()) != before {
             self.dirty = true;
         }

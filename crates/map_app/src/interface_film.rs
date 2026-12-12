@@ -1316,3 +1316,119 @@ fn sketch_by_hand() {
     rig.app.on_exit();
     crate::shutdown::finish();
 }
+
+/// A drawn map given its geography: the window, the heights and rivers
+/// made in the background, the map as a physical map in height tints and
+/// natural colours, close up and on the globe.
+#[test]
+#[ignore = "manual: writes pictures of the interface (set ATLAS_FILM_OUT)"]
+fn geography_for_a_drawn_map() {
+    use map_core::relief::ReliefMode;
+    let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
+    std::fs::create_dir_all(&out).expect("the folder");
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs_file = dir.path().join("prefs.json");
+    let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ui_scale: POINTS, ..Default::default() };
+    map_io::prefs::save(&prefs_file, &prefs).expect("preferences");
+    unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
+    app.layout = Layout::Flat;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(0.5);
+    let mut doc = map_core::sample::demo_world();
+    doc.terrain = None;
+    doc.climate = None;
+    rig.load(doc);
+    rig.view(-130.0, -55.0, 130.0, 70.0, false);
+    rig.idle(0.3);
+    rig.snap("geo-00-drawn");
+    rig.app.run(crate::actions::Act::Geography);
+    rig.idle(0.4);
+    rig.snap("geo-01-window");
+    rig.app.geography.spec_mut().rivers = 6;
+    rig.app.geography_start();
+    while rig.app.geography.busy() {
+        rig.idle(0.2);
+    }
+    assert!(rig.app.doc.terrain.is_some(), "{}", rig.app.status);
+    let wait = |rig: &mut Rig, mode: ReliefMode| {
+        for _ in 0..300 {
+            if rig.app.geography.relief_shown(&rig.app.doc) == Some(mode) {
+                break;
+            }
+            rig.idle(0.1);
+        }
+        assert_eq!(rig.app.geography.relief_shown(&rig.app.doc), Some(mode));
+        rig.idle(0.3);
+    };
+    wait(&mut rig, ReliefMode::Hypsometric);
+    rig.snap("geo-02-height-tints");
+    rig.app.doc.style.relief.mode = ReliefMode::Natural;
+    wait(&mut rig, ReliefMode::Natural);
+    rig.snap("geo-03-natural-colours");
+    rig.app.geography.open = false;
+    rig.view(-100.0, -40.0, -10.0, 45.0, true);
+    rig.idle(0.6);
+    rig.snap("geo-04-close");
+    rig.app.doc.style.relief.mode = ReliefMode::Climate;
+    wait(&mut rig, ReliefMode::Climate);
+    rig.app.layout = Layout::Globe;
+    rig.idle(0.8);
+    rig.snap("geo-05-globe-climate");
+    println!("{}; pictures in {}", rig.app.status, out.display());
+    rig.app.on_exit();
+    crate::shutdown::finish();
+}
+
+/// The plug-in manager: the examples installed, checked and shown with
+/// their risk, a program asking to be allowed, a draft previewed.
+#[test]
+#[ignore = "manual: writes pictures of the interface (set ATLAS_FILM_OUT)"]
+fn plugin_manager() {
+    let out = PathBuf::from(std::env::var_os("ATLAS_FILM_OUT").expect("set ATLAS_FILM_OUT to a folder"));
+    std::fs::create_dir_all(&out).expect("the folder");
+    let dir = tempfile::tempdir().expect("a folder");
+    let prefs_file = dir.path().join("prefs.json");
+    let prefs = map_io::prefs::Prefs { cache_directory: Some(dir.path().into()), autosave_on: false, welcome: false, ui_scale: POINTS, ..Default::default() };
+    map_io::prefs::save(&prefs_file, &prefs).expect("preferences");
+    unsafe { std::env::set_var("ATLAS_PREFS", &prefs_file) };
+    let ctx = egui::Context::default();
+    let cc = eframe::CreationContext::_new_kittest(ctx.clone());
+    let mut app = App::new(&cc, map_io::png::find_system_font().map(Arc::new), None);
+    app.layout = Layout::Flat;
+    let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(TOUR[0] as f32 / POINTS, TOUR[1] as f32 / POINTS));
+    let mut rig = Rig { ctx, frame: eframe::Frame::_new_kittest(), app, screen: Screen::new(TOUR), rect, tick: 0, shot: None, pointer: None, down: false, ripples: vec![], out: out.clone() };
+    rig.idle(0.5);
+    rig.load(map_core::sample::demo_world());
+    rig.idle(0.3);
+    crate::plugin_ui::film_install(&mut rig.app, &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples"));
+    for _ in 0..50 {
+        rig.idle(0.1);
+    }
+    rig.app.run(crate::actions::Act::Plugins);
+    crate::plugin_ui::film_select(&mut rig.app, "example.capitals");
+    rig.idle(0.5);
+    rig.snap("plugins-01-manager");
+    crate::plugin_ui::film_select(&mut rig.app, "example.physical-map");
+    rig.app.plugin_invoke("example.physical-map", "make");
+    for _ in 0..100 {
+        rig.idle(0.1);
+        if crate::plugin_ui::film_done(&rig.app) {
+            break;
+        }
+    }
+    rig.idle(0.4);
+    rig.snap("plugins-02-draft");
+    rig.app.plugin_invoke("example.capitals", "fill");
+    rig.idle(0.4);
+    rig.snap("plugins-03-allow");
+    rig.app.palette = Some(crate::actions::Palette { query: "插件".into(), at: 0, focus: true });
+    rig.idle(0.4);
+    rig.snap("plugins-04-palette");
+    println!("{}; pictures in {}", rig.app.status, out.display());
+    rig.app.on_exit();
+    crate::shutdown::finish();
+}

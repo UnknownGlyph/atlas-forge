@@ -47,11 +47,17 @@ pub struct Prefs {
     pub undo_limit: usize,
     /// Locale code of the application's interface, for example "en" or "zh-TW".
     pub language: String,
+    /// Plug-ins installed but turned off, by id.
+    pub plugins_off: Vec<String>,
+    /// Plug-ins allowed to run programs or run by themselves: id → the
+    /// fingerprint (SHA-256 of its files) they were allowed with. A plug-in
+    /// whose files change must be allowed again.
+    pub plugin_trust: std::collections::BTreeMap<String, String>,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Self { recent: vec![], ui_scale: 1.0, autosave_secs: 60, autosave_on: true, autosave_keep: 20, autosave_steps: 10, cloud_backup: Default::default(), save_directory: None, cache_directory: None, test_project: None, welcome: true, reopen_last: false, layout: "split".into(), graticule: true, progressive_detail: true, furniture: true, perf_in_status: false, studio_solid_controls: false, studio_theme: "light".into(), undo_limit: 500, language: "zh".into() }
+        Self { recent: vec![], ui_scale: 1.0, autosave_secs: 60, autosave_on: true, autosave_keep: 20, autosave_steps: 10, cloud_backup: Default::default(), save_directory: None, cache_directory: None, test_project: None, welcome: true, reopen_last: false, layout: "split".into(), graticule: true, progressive_detail: true, furniture: true, perf_in_status: false, studio_solid_controls: false, studio_theme: "light".into(), undo_limit: 500, language: "zh".into(), plugins_off: vec![], plugin_trust: Default::default() }
     }
 }
 

@@ -1,0 +1,41 @@
+{
+  "schema": 2,
+  "id": "example.physical-map",
+  "name": "自然地理图",
+  "version": "1.0.0",
+  "description": "一键为地图生成地形、河流与气候，并换成地形图的样式；另提供两种地图样式。示例：只用请求的声明式插件，带快捷键、菜单位置与样式。",
+  "author": "Atlas Forge 示例",
+  "atlas": ">=0.3.0",
+  "permissions": ["edit", "delete"],
+  "commands": [
+    {
+      "id": "make",
+      "label": "生成自然地理图",
+      "menu": "工具/地理",
+      "shortcut": "Ctrl+Alt+G",
+      "description": "生成地形、海底、补充河流与气候（替换已有地形），改用自然色设色、浅色海岸线。",
+      "parameters": {
+        "seed": {"label": "随机种子", "type": "integer", "default": 7},
+        "rivers": {"label": "补充河流数", "type": "integer", "default": 8},
+        "relief": {"label": "山地多少", "type": "number", "default": 1.0}
+      },
+      "requests": [
+        {"op": "edit.generate_geography", "args": {"seed": {"$param": "seed"}, "rivers": {"$param": "rivers"}, "relief": {"$param": "relief"}, "style": "natural"}},
+        {"op": "edit.set_style", "args": {"style": {"coast": [70, 90, 110, 255], "coast_width": 0.8, "border": [90, 70, 60, 230], "hillshade": 0.7}}},
+        {"op": "world.summary"}
+      ]
+    },
+    {
+      "id": "tints",
+      "label": "换成分层设色",
+      "menu": "工具/地理",
+      "requests": [{"op": "edit.set_relief", "args": {"mode": "hypsometric", "opacity": 0.9, "sea": true}}]
+    }
+  ],
+  "contributes": {
+    "styles": [
+      {"id": "old-atlas", "name": "旧地图集", "style": {"ocean": [214, 222, 214, 255], "tone": [236, 222, 190, 255], "tone_mix": 0.45, "coast": [90, 80, 60, 255], "relief": {"mode": "none"}}},
+      {"id": "night", "name": "夜色", "style": {"ocean": [18, 26, 40, 255], "tone": [30, 40, 60, 255], "tone_mix": 0.6, "coast": [120, 160, 200, 255], "label": [230, 230, 240, 255], "coast_glow": [60, 100, 150, 255], "coast_glow_width": 6.0}}
+    ]
+  }
+}

@@ -1,0 +1,24 @@
+{
+  "schema": 2,
+  "id": "example.capitals",
+  "name": "首都补全",
+  "version": "1.0.0",
+  "description": "给没有首都的国家设首都：有城市的取第一座，没有城市的在境内新建一座。示例：用 Python 写的外部程序插件。",
+  "author": "Atlas Forge 示例",
+  "atlas": ">=0.3.0",
+  "permissions": ["edit", "program"],
+  "commands": [
+    {
+      "id": "fill",
+      "label": "补全首都",
+      "menu": "工具/政区",
+      "shortcut": "Ctrl+Alt+K",
+      "description": "逐个检查国家；没有首都的，取境内第一座城市，或在境内新建一座城市作首都。",
+      "parameters": {
+        "create_cities": {"label": "没有城市时新建", "type": "boolean", "default": true},
+        "suffix": {"label": "新首都名的后缀", "type": "string", "default": "京"}
+      },
+      "program": {"run": ["python", "-I", "-X", "utf8", "capitals.py"], "timeout_s": 60}
+    }
+  ]
+}

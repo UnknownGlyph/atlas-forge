@@ -10,6 +10,8 @@ atlas-script <工程.atlas | --blank | --demo | --test-world>
 atlas-script <工程> --request '<JSON>'
 atlas-script <工程> --file plan.json --out new.atlas
 atlas-script --blank --request '{"op":"automation.capabilities"}'
+atlas-script <工程> --plugin 插件/plugin.json --command 命令 [--params JSON | --params-file 文件] [--allow-program yes] [--out new.atlas]
+atlas-script --plugin-check 插件文件夹或清单…
 ```
 
 `atlas-query` 的 stdin/stdout 是只读 JSON Lines，也支持单次 `--request`。写入草稿请用 `atlas-script`。它的默认模式为 stdin 上每行一个 UTF-8 JSON 请求，stdout 上每行一个 JSON 回答，整个进程共享一个草稿。错误行返回错误对象，后续 JSON 行仍可继续。可用 `draft.changes`、`draft.discard` 和 `draft.save` 检查、丢弃或另存。图片单独用 `preview.render` 导出。
@@ -34,7 +36,9 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 & .\target\release\atlas-script.exe --blank --file .\plan.json --out .\world.new.atlas
 ```
 
-`automation.capabilities` 返回每项操作的标准名 `op`、MCP 名 `name` 和参数结构。脚本请求把年份和分区层放入 `context`，MCP 则把它们放进工具参数。软件内与命令行的可复用命令可写成[本地插件](PLUGINS.md)。
+`automation.capabilities` 返回每项操作的标准名 `op`、MCP 名 `name` 和参数结构，以及插件清单格式 `plugin_schema`（2）与程序协议 `plugin_protocol`（1）。脚本请求把年份和分区层放入 `context`，MCP 则把它们放进工具参数。
+
+软件内与命令行的可复用命令可以写成[插件](PLUGINS.md)：声明式的请求序列，或通过标准输入输出与本接口一问一答的外部程序。`--plugin` 运行一个命令，运行外部程序的命令须加 `--allow-program yes`。`--plugin-check` 检查插件的错误、相互冲突与风险，以 JSON 输出，有错误时退出码为 1。
 
 ## 请求与回答
 
@@ -90,6 +94,9 @@ atlas-script --blank --request '{"op":"automation.capabilities"}'
 | `edit.set_theme` | `mode: political` 恢复政治配色；`mode: choropleth` 按字段 `field` 分级设色，`classes` 2–12，`method` 为 quantile 或 equal |
 | `edit.generate_world` | 只在空白世界中运行世界向导：`seed`、`countries`（≤400）、`continents`、`land`、`roughness`、`erosion`（河流侵蚀 0–1，默认 0.75）、`rivers`、`capitals`、命名风格 `style`（huaxia、western、nordic、desert、eastern、latin） |
 | `edit.delete` | 删除单位；仍有领土或下级时需 `force: true` |
+| `edit.generate_geography` | 为已画好的地图生成自然地理：陆地高程（经河流侵蚀）、海底、可选补充的主要河流（`rivers`，默认 0）与气候（`climate`，默认 true）。海岸、湖泊、国界与已画的河流不移动；山峰与火山符号、山形线路、名称含“山”“岭”“高原”的斜线区域被当作山地。`detail` 为 `coarse`（1/2 度）、`standard`（1/4 度，默认）或 `fine`（1/8 度）；`seed`、`relief`（山地多少，默认 1）、`peak_m`（默认 6000）、`erosion`（0–1，默认 0.7）；`style` 为 `none`、`hypsometric`、`natural`、`climate`（默认：原为 none 时改为 hypsometric）。返回 `grid`、`land_km2`、`highest_m`、`mean_m`、`deepest_m`、`mountain_share`、`from_map`、`rivers_kept`、`rivers_added`、`climate`、`ms`、`style` |
+| `edit.set_style` | 修改地图样式：`style` 为部分样式（JSON 合并补丁，嵌套对象按字段合并），只改写出的字段。字段名写错或类型不符时报错并列出可用字段。返回修改后的完整样式 `style` 与改动的字段 `changed`。常用字段见[插件手册](PLUGINS.md#13-地图样式) |
+| `edit.set_relief` | 地形设色：`mode`（`none`、`hypsometric`、`natural`、`climate`）、`opacity`（0–1，盖住国家颜色的程度）、`sea`（海洋是否按水深设色）、`hillshade`（0–1）。返回当前设置与是否有地形（`terrain`） |
 | `edit.sketch` | 速写：`points` 为一个点、一条线或一圈（`closed: true`），按落点判断用意并画成，与桌面的速写画笔相同。圈：海上为 `land`（或 `islands`），从某国海岸圈向海上为 `coast`，陆地上为 `country`、一国境内为 `province`、很小时为 `town`，另可 `lake`、`forest`、`settlements`；线：陆地到水边为 `river`，横穿一国为 `border`（较小一侧成为新国家），连起两座城市（端点在 `near_km` 内，默认 25）为 `road`；点：陆地上为 `city`（一国第一座城市成为首都）。新事物按当地风格命名、与邻国区分配色。返回 `made`、`choices`（这一笔还能画成的）、`why`、`name`、`km2`、`entity`、`line`；`as` 指定 `choices` 中的一种 |
 | `edit.draw_land`、`edit.draw_lake`、`edit.add_river` | `outline` 决定画出的形状：`natural`（默认）在给出的折线上加入自然的曲折，存为平滑边界或曲线；`smooth` 只把折线连成平滑曲线；`straight` 按原样保留折线。平滑边界在任何缩放下都画成曲线，只有放大到米级才看得出逐段的折线 |
 

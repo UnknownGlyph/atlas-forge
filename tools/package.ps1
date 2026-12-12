@@ -51,6 +51,7 @@ Copy-Item "$root\docs\WORLD_BOOK.md", "$root\docs\PERFORMANCE_RECORDER.md" $out
 Copy-Item "$root\docs\CREATION_WORKSPACES.md", "$root\docs\ASTRONOMY.md" $out
 Copy-Item "$root\docs\tutorial" (Join-Path $out "tutorial") -Recurse
 Copy-Item "$root\docs\examples\create-city.atlas-plugin.json" (Join-Path $out "示例")
+Copy-Item "$root\docs\examples\plugins" (Join-Path $out "示例\插件") -Recurse
 Copy-Item "$root\crates\map_io\tests\fixtures\v1_world.atlas" (Join-Path $out "示例\示例世界.atlas")
 # no path or name of this computer in the programs
 $privatePaths = @($root, $env:USERPROFILE) | Where-Object { $_ -and $_.Length -ge 3 }

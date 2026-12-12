@@ -91,6 +91,7 @@ pub enum Act {
     Visualizations,
     Climate,
     Plausibility,
+    Geography,
     StarChart,
     About,
     Events,
@@ -246,9 +247,10 @@ fn table_with(translate: bool) -> Vec<Action> {
         a(Act::LandMove, Menu::Tools, "整体移动陆块", None, "Shift+单击选择多个大陆或岛屿，拖动时保留球面距离。"),
         a(Act::LandScale, Menu::Tools, "整体缩放陆块", None, "Shift+单击选择多个大陆或岛屿，绕同一个中心成组等比缩放。"),
         a(Act::Assistant, Menu::Tools, "AI 助手…", None, "把任务交给语言模型（Gemini 或 DeepSeek）：它查看地图并修改一份草稿，看过前后对比再决定是否采用。"),
+        a(Act::Geography, Menu::Tools, "生成地理…", None, "为已经画好的地图生成地形、海底、河流与气候：海岸、国界与已画的河流都不移动；按标准地图分层设色。"),
         a(Act::Climate, Menu::Tools, "行星环境与气候…", None, "根据恒星、行星与地图地理计算逐月气候参考图。"),
         a(Act::Plausibility, Menu::Tools, "合理性检查…", None, "按地理、人口与经济的经验规律检查世界：城市的位置、人口与城市规模、人均经济总量、城市与气候是否相称；每条写出地球上的常见范围。"),
-        a(Act::Plugins, Menu::Tools, "本地插件…", None, "打开插件清单，预览命令对地图草稿的修改。"),
+        a(Act::Plugins, Menu::Tools, "插件…", None, "安装、检查和运行插件：权限与风险、冲突检测、快捷键与自动运行；命令先生成草稿，确认后一步应用。"),
         a(Act::WorldBook, Menu::View, "世界资料库…", None, "浏览文档、事件、画板及其关联。"),
         a(Act::Worldview, Menu::View, "世界观设定…", None, "管理自定义实体类型、关系、数值规则和模板。"),
         a(Act::Environment, Menu::Tools, "环境生成与图层…", None, "生成地形、水文、气候、生态及自定义资源图层。"),
@@ -392,7 +394,7 @@ impl App {
             return false;
         }
         match act {
-            Act::StarChart | Act::Climate | Act::Environment | Act::LandMove | Act::LandScale | Act::GeographicGuides | Act::NewFocus | Act::ImportWorld | Act::ImportIslands | Act::Layout(Layout::Globe | Layout::Split)
+            Act::StarChart | Act::Climate | Act::Geography | Act::Environment | Act::LandMove | Act::LandScale | Act::GeographicGuides | Act::NewFocus | Act::ImportWorld | Act::ImportIslands | Act::Layout(Layout::Globe | Layout::Split)
                 if self.doc.paper.is_some() => false,
             Act::NewTestWorld | Act::NewDetailedWorld => !self.making_test_world(),
             Act::Undo => self.history.can_undo(),
@@ -599,6 +601,7 @@ impl App {
             Act::Environment => self.open_environment(),
             Act::Visualizations => self.open_visualizations(),
             Act::Climate => self.climate_open(),
+            Act::Geography => self.geography_open(),
             Act::Plausibility => self.plausibility_open(),
             Act::Events => self.events_open = true,
         }
@@ -626,6 +629,8 @@ impl App {
                 self.run(act);
             }
         }
+        // the plug-ins' own (none the program uses)
+        self.plugin_shortcuts(ctx);
     }
 
     fn delete_in_workspace(&mut self, ctx: &egui::Context) -> bool {
@@ -692,7 +697,40 @@ impl App {
                         self.focus_menu(ui);
                     }
                 }
+                if m == Menu::Tools {
+                    self.plugin_menu(ui);
+                }
             });
+        }
+    }
+
+    /// The plug-ins' commands, by the place each asks for.
+    fn plugin_menu(&mut self, ui: &mut egui::Ui) {
+        let commands = self.plugin_commands();
+        if commands.is_empty() {
+            return;
+        }
+        ui.separator();
+        let mut run = None;
+        ui.menu_button(crate::i18n::tr("插件命令"), |ui| {
+            let mut places: Vec<&str> = commands.iter().map(|c| c.place.as_str()).collect();
+            places.dedup();
+            for place in places {
+                ui.label(RichText::new(place).small().weak());
+                for c in commands.iter().filter(|c| c.place == place) {
+                    let mut b = egui::Button::new(&c.label);
+                    if let Some(k) = &c.keys {
+                        b = b.shortcut_text(keys_text(ui.ctx(), k));
+                    }
+                    if ui.add(b).clicked() {
+                        run = Some((c.plugin.clone(), c.command.clone()));
+                        ui.close();
+                    }
+                }
+            }
+        });
+        if let Some((p, c)) = run {
+            self.plugin_invoke(&p, &c);
         }
     }
 
@@ -743,22 +781,30 @@ impl App {
             .filter(|a| !matches!(a.act, Act::Palette))
             .filter(|a| q.is_empty() || format!("{} {} {}", a.menu.name(), self.action_label(a), a.keys.map(|k| keys_text(ctx, &k)).unwrap_or_default()).to_lowercase().contains(&q))
             .collect();
+        // the plug-ins' commands, after the program's own
+        let plugins: Vec<crate::plugin_ui::PluginCommand> = self
+            .plugin_commands()
+            .into_iter()
+            .filter(|c| q.is_empty() || format!("{} {} {}", crate::i18n::tr("插件"), c.place, c.label).to_lowercase().contains(&q))
+            .collect();
+        let total = found.len() + plugins.len();
         let (up, down, enter, esc) = ctx.input_mut(|i| {
             (i.consume_key(NONE, Key::ArrowUp), i.consume_key(NONE, Key::ArrowDown), i.consume_key(NONE, Key::Enter), i.consume_key(NONE, Key::Escape))
         });
         if esc {
             return;
         }
-        if !found.is_empty() {
+        if total > 0 {
             if down {
-                p.at = (p.at + 1) % found.len();
+                p.at = (p.at + 1) % total;
             }
             if up {
-                p.at = (p.at + found.len() - 1) % found.len();
+                p.at = (p.at + total - 1) % total;
             }
-            p.at = p.at.min(found.len() - 1);
+            p.at = p.at.min(total - 1);
         }
         let mut run: Option<Act> = None;
+        let mut run_plugin: Option<usize> = None;
         let mut open = true;
         egui::Window::new(crate::i18n::tr("命令面板")).id(egui::Id::unique("command-palette")).open(&mut open).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_TOP, [0.0, 60.0]).min_width(460.0).max_width(460.0).show(ctx, |ui| {
             let edit = ui.add(egui::TextEdit::singleline(&mut p.query).hint_text(crate::i18n::tr("输入命令名称… （↑↓ 选择，回车执行，Esc 关闭）")).desired_width(f32::INFINITY));
@@ -785,16 +831,36 @@ impl App {
                         run = Some(a.act);
                     }
                 }
-                if found.is_empty() {
+                for (k, c) in plugins.iter().enumerate() {
+                    let i = found.len() + k;
+                    let mut b = egui::Button::new(format!("{}  ›  {}  ›  {}", crate::i18n::tr("插件"), c.place, c.label)).selected(i == p.at).frame(i == p.at);
+                    if let Some(keys) = &c.keys {
+                        b = b.shortcut_text(keys_text(ctx, keys));
+                    }
+                    let r = ui.add(b.min_size(egui::vec2(ui.available_width(), 0.0)));
+                    if i == p.at && (up || down) {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() {
+                        run_plugin = Some(k);
+                    }
+                }
+                if total == 0 {
                     ui.weak(crate::i18n::tr("没有匹配的命令"));
                 }
             });
         });
         if enter && open {
             run = found.get(p.at).filter(|a| self.can(a.act)).map(|a| a.act);
-            open = run.is_none();
+            if p.at >= found.len() && p.at < total {
+                run_plugin = Some(p.at - found.len());
+            }
+            open = run.is_none() && run_plugin.is_none();
         }
-        if let Some(act) = run {
+        if let Some(k) = run_plugin {
+            let c = &plugins[k];
+            self.plugin_invoke(&c.plugin.clone(), &c.command.clone());
+        } else if let Some(act) = run {
             self.run(act);
         } else if open {
             self.palette = Some(p);

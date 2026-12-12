@@ -36,7 +36,7 @@ pub fn request(session: &mut Session, req: &Value) -> Value {
     if req["op"] == "automation.capabilities" {
         return json!({
             "id":req["id"], "ok":true, "version":session.version(),
-            "result":{"schema":AUTOMATION_VERSION, "transport":"jsonl","plugin_schema":1,"tools":crate::mcp::tool_specs()}
+            "result":{"schema":AUTOMATION_VERSION, "transport":"jsonl","plugin_schema":crate::plugin::SCHEMA,"plugin_protocol":crate::plugin::PROTOCOL,"tools":crate::mcp::tool_specs()}
         });
     }
     session.handle_mut(req)
@@ -190,7 +190,7 @@ pub struct PluginCommand {
 }
 
 /// A command parameter: label, type and default.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Parameter {
     pub label: String,
@@ -201,7 +201,7 @@ pub struct Parameter {
 }
 
 /// A parameter's JSON type (`json`: any value).
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParameterKind {
     String,
@@ -212,7 +212,7 @@ pub enum ParameterKind {
 }
 impl ParameterKind {
     /// Whether a value has this type.
-    fn valid(self, value: &Value) -> bool {
+    pub fn valid(self, value: &Value) -> bool {
         match self {
             Self::String => value.is_string(),
             Self::Integer => value.is_i64() || value.is_u64(),
@@ -263,6 +263,10 @@ impl Plugin {
     /// Identifiers valid (command ids distinct within the plugin), names given, every command with requests
     /// of a fixed operation (none writing files), parameters well defined and
     /// every reference to one defined.
+    pub(crate) fn check(&self) -> Result<(), String> {
+        self.validate()
+    }
+
     fn validate(&self) -> Result<(), String> {
         schema(self.schema)?;
         if !identifier(&self.id) || self.name.trim().is_empty() || self.version.trim().is_empty() {
@@ -354,7 +358,7 @@ impl PluginCommand {
 }
 
 /// A copy of `value` with each `{"$param": name}` replaced by `parameter(name)`.
-fn visit_params(
+pub(crate) fn visit_params(
     value: &Value,
     parameter: &impl Fn(&str) -> Result<Value, String>,
 ) -> Result<Value, String> {

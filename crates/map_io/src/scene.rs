@@ -196,6 +196,10 @@ pub struct Scene {
     /// The terrain's hill shading over the land, a picture the size of
     /// the scene (straight-alpha RGBA): drawn over the areas, under the lines.
     pub shade: Option<Vec<u8>>,
+    /// The sea's depth tints of a physical map, a picture the size of the
+    /// scene (straight-alpha RGBA): drawn over the first polygon (the sea),
+    /// under the coast bands and the land.
+    pub under: Option<Vec<u8>>,
     /// The town plan of the year shown, as at the street scale on screen:
     /// plots, then streets, then buildings, then the outlines of large
     /// buildings. Drawn over the land and its shading, under the borders,
@@ -238,6 +242,7 @@ pub fn empty_scene(width: u32, height: u32, background: [u8; 4]) -> Scene {
         polys: vec![],
         glow: vec![],
         shade: None,
+        under: None,
         town: vec![],
         lines: vec![],
         labels: vec![],
@@ -1105,10 +1110,31 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
             }
         }
     }
-    s.shade = surface_shading(doc, &m);
+    let relief = map_core::relief::rasters(doc);
+    (s.shade, s.under) = surface_shading(doc, &m, relief.as_ref());
     furniture(&mut s, doc, &m, o, k);
     if o.legend {
-        let mut items: Vec<(String, LegendKey)> = theme.legend.iter().map(|i| (i.label.clone(), LegendKey::Color(i.color))).collect();
+        // a physical map's key in place of the countries' colours
+        let mut items: Vec<(String, LegendKey)> = match &relief {
+            Some(r) if r.classes.is_empty() => {
+                let stops = map_core::relief::legend_heights();
+                stops.iter().enumerate().map(|(i, (h, c))| {
+                    let label = match stops.get(i + 1) {
+                        Some((next, _)) => format!("{h:.0}–{next:.0} m"),
+                        None => format!("{h:.0} m 以上"),
+                    };
+                    (label, LegendKey::Color([c[0], c[1], c[2], 255]))
+                }).collect()
+            }
+            Some(r) => {
+                let natural = doc.style.relief.mode == map_core::relief::ReliefMode::Natural;
+                r.classes.iter().map(|k| {
+                    let c = if natural { map_core::relief::NATURAL[*k] } else { map_core::climate::koppen::COLOURS[*k] };
+                    (format!("{} {}", map_core::climate::koppen::CODES[*k], map_core::climate::koppen::NAMES[*k]), LegendKey::Color([c[0], c[1], c[2], 255]))
+                }).collect()
+            }
+            None => theme.legend.iter().map(|i| (i.label.clone(), LegendKey::Color(i.color))).collect(),
+        };
         let push = |items: &mut Vec<(String, LegendKey)>, label: &str, key: LegendKey| {
             if !items.iter().any(|x| x.0 == label && x.1 == key) {
                 items.push((label.to_string(), key));
@@ -1138,7 +1164,13 @@ pub fn build_scene(doc: &Document, theme: &ThemeResult, o: &ExportOptions) -> Sc
             push(&mut items, a.legend.trim(), LegendKey::Area { color: a.color, spacing: a.spacing, angle: a.angle, tint: a.tint, dashed: a.dashed, pattern: a.pattern });
         }
         if !items.is_empty() {
-            let title = if theme.legend.is_empty() || theme.title.is_empty() { "图例".to_string() } else { theme.title.clone() };
+            let title = if relief.is_some() {
+                if relief.as_ref().is_some_and(|r| r.classes.is_empty()) { "海拔".to_string() } else { doc.style.relief.mode.label().to_string() }
+            } else if theme.legend.is_empty() || theme.title.is_empty() {
+                "图例".to_string()
+            } else {
+                theme.title.clone()
+            };
             s.legend = Some((title, items));
         }
     }
@@ -1285,11 +1317,20 @@ fn town(doc: &Document, m: &Mapper, k: f32) -> Vec<SceneLayer> {
     [ground, outlines].into_iter().filter(|l| !(l.polys.is_empty() && l.lines.is_empty() && l.fills.is_empty())).collect()
 }
 
-fn surface_shading(doc: &Document, m: &Mapper) -> Option<Vec<u8>> {
+/// The pictures over the land (hill shading or a physical map's tints,
+/// then the climate and environment shown) and under it (the sea's depths).
+fn surface_shading(doc: &Document, m: &Mapper, relief: Option<&map_core::relief::Rasters>) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     let k = doc.style.hillshade.clamp(0.0, 1.0);
-    let mut base = doc.terrain.as_ref().filter(|_| k > 0.).map(|t| {
-        project_raster(&t.shade(doc.radius(), 1.0), t.w as usize, t.h as usize, k, m)
-    });
+    let (mut base, under) = match relief {
+        Some(r) => (
+            Some(project_raster(&r.land, r.w as usize, r.h as usize, 1.0, m)),
+            r.sea.as_ref().map(|px| project_raster(px, r.w as usize, r.h as usize, 1.0, m)),
+        ),
+        None => (
+            doc.terrain.as_ref().filter(|_| k > 0.).map(|t| project_raster(&t.shade(doc.radius(), 1.0), t.w as usize, t.h as usize, k, m)),
+            None,
+        ),
+    };
     if let Some(p) = doc.climate.as_deref().filter(|p| p.visible && p.opacity > 0.0) {
         if let Some(scenario) = p.shown() {
             let (w, h, rgba) = scenario.raster(p.field, p.period);
@@ -1314,7 +1355,7 @@ fn surface_shading(doc: &Document, m: &Mapper) -> Option<Vec<u8>> {
             composite_raster(&mut base, top);
         }
     }
-    base
+    (base, under)
 }
 
 fn composite_raster(base: &mut Option<Vec<u8>>, top: Vec<u8>) {

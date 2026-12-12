@@ -12,7 +12,7 @@
 //!
 //! (`face_grid`: which map face each grid centre lies in; `simulate`: the
 //! computation itself.)
-mod face_grid;
+pub(crate) mod face_grid;
 mod simulate;
 pub use simulate::generate;
 

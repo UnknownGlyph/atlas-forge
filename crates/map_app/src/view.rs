@@ -742,6 +742,7 @@ impl App {
             self.draw_underlay_marks(&painter, &vg);
         }
         self.sketch_card(ui.ctx(), &vg);
+        self.relief_legend(ui.ctx(), &vg);
         if self.prof.is_some() {
             eprintln!("OVERLAYS {} {:.2}", if vg.kind == ViewKind::Flat { "flat" } else { "globe" }, t_ov.elapsed().as_secs_f32() * 1000.0);
             if globe_moving {

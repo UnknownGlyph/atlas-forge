@@ -289,7 +289,8 @@ fn mark_stall(trace: &Trace) {
     });
 }
 
-fn open_report(path: &Path) -> std::io::Result<()> {
+/// Shows a file or folder in the system's file manager.
+pub(crate) fn open_report(path: &Path) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     let launcher = "explorer.exe";
     #[cfg(target_os = "macos")]

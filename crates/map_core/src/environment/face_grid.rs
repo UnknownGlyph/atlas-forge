@@ -1,7 +1,7 @@
 //! Sample the same face as `Topology::face_at` at every centre of a regular grid.
 use crate::{geom, topo::Topology, FaceId, LonLat, BACKGROUND};
 
-pub(super) fn sample(
+pub(crate) fn sample(
     topo: &Topology,
     width: usize,
     height: usize,

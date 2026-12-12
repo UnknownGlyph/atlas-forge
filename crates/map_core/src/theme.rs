@@ -366,6 +366,17 @@ pub fn evaluate_with(doc: &Document, fixed: Option<&FixedScale>) -> ThemeResult 
         };
         res.face_colors.insert(*fid, c);
     }
+    // under a physical map's tints the land's colours give way to the lowlands'
+    if st.relief.on() && doc.terrain.is_some() {
+        for c in res.entity_colors.values_mut() {
+            *c = crate::relief::under_relief(st, *c);
+        }
+        for (fid, c) in res.face_colors.iter_mut() {
+            if doc.topo.faces.get(fid).is_some_and(|f| f.kind == FaceKind::Land) {
+                *c = crate::relief::under_relief(st, *c);
+            }
+        }
+    }
     crate::visualization::apply_to_map(doc, &mut res);
     res
 }

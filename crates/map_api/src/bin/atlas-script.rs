@@ -1,5 +1,5 @@
 //! Offline runner for JSONL, transactional JSON scripts and plug-in commands.
-use map_api::{automation, Session};
+use map_api::{automation, plugin, Session};
 use serde_json::{json, Map, Value};
 use std::{
     collections::BTreeMap,
@@ -13,8 +13,11 @@ const HELP: &str =
   --request JSON                             run one JSON request
   --file PLAN.json                            run a transactional JSON script
   --steps NEW_DIR                             export one preview per step with --file
-  --plugin FILE --command ID [--params JSON | --params-file FILE]
-                                             run a declarative plug-in command
+  --plugin FILE --command ID [--params JSON | --params-file FILE] [--allow-program yes]
+                                             run a plug-in command (schema 1 or 2); a command
+                                             that runs an external program needs --allow-program
+atlas-script --plugin-check PATH...          check plug-ins (manifests or folders) for errors,
+                                             conflicts with each other, and their risk
 With --out, only successful batches save a draft. Outputs and errors are JSON.";
 const FLAGS: &[&str] = &[
     "--out",
@@ -25,6 +28,7 @@ const FLAGS: &[&str] = &[
     "--params",
     "--params-file",
     "--steps",
+    "--allow-program",
 ];
 
 fn options(args: &[String]) -> Result<BTreeMap<&str, &str>, String> {
@@ -46,7 +50,7 @@ fn options(args: &[String]) -> Result<BTreeMap<&str, &str>, String> {
         .count()
         > 1
         || has("--plugin") != has("--command")
-        || (!has("--plugin") && (has("--params") || has("--params-file")))
+        || (!has("--plugin") && (has("--params") || has("--params-file") || has("--allow-program")))
         || (has("--params") && has("--params-file"))
         || (has("--steps") && !has("--file"))
     {
@@ -122,14 +126,38 @@ fn execute(src: &str, opts: BTreeMap<&str, &str>) -> Result<bool, String> {
     let opts = |key| opts.get(key).copied();
     let out = opts("--out");
     if let Some(path) = opts("--plugin") {
-        let plugin = automation::Plugin::load(Path::new(path))?;
-        let command = plugin.command(opts("--command").unwrap())?;
+        let installed = plugin::Installed::load(Path::new(path))?;
+        let command = installed.manifest.command(opts("--command").unwrap())?.clone();
         let parameters: Map<String, Value> = match (opts("--params"), opts("--params-file")) {
             (Some(input), _) => serde_json::from_str(input).map_err(|e| e.to_string())?,
             (_, Some(path)) => automation::read_json(Path::new(path))?,
             _ => Map::new(),
         };
-        return finish_batch(&mut session, &command.expand(&parameters)?, out, None);
+        if let Some(program) = &command.program {
+            if opts("--allow-program") != Some("yes") {
+                return Err(format!(
+                    "命令 {} 运行外部程序（{}），它能以你的权限读写本机文件。确认插件可信（指纹 {}）后加 --allow-program yes",
+                    command.id,
+                    program.run.join(" "),
+                    installed.fingerprint
+                ));
+            }
+        }
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let outcome = plugin::run(&mut session, &installed, &command, &parameters, &cancel, &mut |p| eprintln!("{}", json!({"progress": p.message, "fraction": p.fraction})));
+        let mut report = serde_json::to_value(&outcome).map_err(|e| e.to_string())?;
+        report["changes"] = json!(session.edit_log());
+        if let (true, Some(path)) = (outcome.ok, out) {
+            let saved = session.handle_mut(&json!({"op":"draft.save","args":{"path":path}}));
+            if saved["ok"] == true {
+                report["saved"] = saved["result"]["saved"].clone();
+            } else {
+                report["ok"] = json!(false);
+                report["error"] = saved["error"].clone();
+            }
+        }
+        print(&report)?;
+        return Ok(report["ok"] == true);
     }
     if let Some(path) = opts("--file") {
         return finish_batch(
@@ -176,11 +204,64 @@ fn execute(src: &str, opts: BTreeMap<&str, &str>) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Every plug-in given (manifest files, folders of plug-ins or one
+/// plug-in's folder) checked alone and together.
+fn check_plugins(paths: &[String]) -> Result<bool, String> {
+    let mut found = Vec::new();
+    let mut failed = Vec::new();
+    for p in paths.iter().map(Path::new) {
+        if p.is_dir() && p.join(plugin::MANIFEST).is_file() {
+            match plugin::Installed::load(&p.join(plugin::MANIFEST)) {
+                Ok(i) => found.push(i),
+                Err(e) => failed.push((p.join(plugin::MANIFEST), e)),
+            }
+        } else if p.is_dir() {
+            let (ok, bad) = plugin::scan(p);
+            found.extend(ok);
+            failed.extend(bad);
+        } else {
+            match plugin::Installed::load(p) {
+                Ok(i) => found.push(i),
+                Err(e) => failed.push((p.to_path_buf(), e)),
+            }
+        }
+    }
+    let findings = plugin::check(&found, env!("CARGO_PKG_VERSION"), &[]);
+    let plugins: Vec<Value> = found
+        .iter()
+        .map(|i| {
+            let m = &i.manifest;
+            json!({"id": m.id, "name": m.name, "version": m.version, "schema": m.schema, "file": i.file.display().to_string(),
+                "fingerprint": i.fingerprint, "permissions": m.permissions, "risk": m.risk(),
+                "commands": m.commands.iter().map(|c| json!({"id": c.id, "label": c.label, "program": c.program.as_ref().map(|p| p.run.join(" ")), "writes": m.writes(c)})).collect::<Vec<_>>(),
+                "hooks": m.hooks, "styles": m.contributes.styles.iter().map(|s| &s.name).collect::<Vec<_>>()})
+        })
+        .collect();
+    let errors: Vec<Value> = failed.iter().map(|(f, e)| json!({"file": f.display().to_string(), "message": e})).collect();
+    let ok = errors.is_empty() && !findings.iter().any(|f| f.level == plugin::Level::Error);
+    print(&json!({"ok": ok, "atlas": env!("CARGO_PKG_VERSION"), "plugins": plugins, "errors": errors, "findings": findings}))?;
+    Ok(ok)
+}
+
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if matches!(args.first().map(String::as_str), Some("-h" | "--help")) {
         println!("{HELP}");
         return;
+    }
+    if args.first().map(String::as_str) == Some("--plugin-check") {
+        if args.len() < 2 {
+            eprintln!("{HELP}");
+            std::process::exit(2);
+        }
+        match check_plugins(&args[1..]) {
+            Ok(true) => return,
+            Ok(false) => std::process::exit(1),
+            Err(error) => {
+                let _ = print(&json!({"ok":false,"error":{"kind":"failed","message":error}}));
+                std::process::exit(1);
+            }
+        }
     }
     let Some((src, rest)) = args.split_first() else {
         eprintln!("{HELP}");

@@ -171,6 +171,7 @@ pub struct App {
     pub(crate) urban: crate::urban_ui::UrbanUi,
     pub(crate) lasso: crate::lasso_ui::LassoUi,
     pub(crate) sketch: crate::sketch_ui::SketchUi,
+    pub(crate) geography: crate::geography_ui::GeographyUi,
     pub(crate) plausibility: crate::plausibility_ui::PlausibilityUi,
     /// Shapes drawn farther out than the metre scale are kept as curves.
     pub auto_curves: bool,
@@ -479,6 +480,7 @@ impl App {
             urban: Default::default(),
             lasso: Default::default(),
             sketch: Default::default(),
+            geography: Default::default(),
             plausibility: Default::default(),
             auto_curves: true,
             line_style: map_core::shape::LineStyle::Plain,
@@ -784,7 +786,7 @@ impl App {
         self.ai.document_changed();
         self.land_move = Default::default();
         self.guide_draft = None;
-        self.plugins = Default::default();
+        self.plugins.document_changed();
         self.bg_edit = None;
         self.event_sel = None;
         self.event_text = None;
@@ -861,6 +863,7 @@ impl App {
         self.dirty = false;
         self.reset_view_state();
         self.autosave.open_project(None,self.history.generation());
+        self.plugin_event(map_api::plugin::Event::Open);
     }
 
     pub fn open_path(&mut self, p: PathBuf) {
@@ -875,6 +878,7 @@ impl App {
                 self.set_status(crate::trf!("已打开 {}（{:.0} ms）", p.display(), t.elapsed().as_secs_f64() * 1e3), false);
                 self.note_recent(&p);
                 self.path = Some(p);
+                self.plugin_event(map_api::plugin::Event::Open);
             }
             Err(e) => {
                 if !p.exists() {
@@ -925,6 +929,7 @@ impl App {
                 }
                 self.path = Some(path);
                 self.dirty = false;
+                self.plugin_event(map_api::plugin::Event::Save);
                 true
             }
             Err(e) => {
@@ -1578,11 +1583,14 @@ impl App {
         self.query_window(ctx);
         self.names_window(ctx);
         self.plausibility_window(ctx);
+        self.geography_window(ctx);
         self.poll_lasso(ctx);
         self.poll_sketch(ctx);
+        self.poll_geography(ctx);
         self.poll_town(ctx);
         self.roads_window(ctx);
         self.geographic_guides_window(ctx);
+        self.poll_plugins(ctx);
         self.plugin_window(ctx);
         self.book_window(ctx);
         self.worldview_window(ctx);

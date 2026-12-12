@@ -80,7 +80,8 @@ impl UnderlayState {
         if self.current_terrain(doc).is_some() {
             return;
         }
-        self.terrain = doc.terrain.as_ref().filter(|_| doc.style.hillshade > 0.0).map(|source| {
+        // (with the relief drawn, its pictures carry the shading)
+        self.terrain = doc.terrain.as_ref().filter(|_| doc.style.hillshade > 0.0 && !doc.style.relief.on()).map(|source| {
             let radius_km = doc.radius();
             TerrainRaster {
                 source: source.clone(),
@@ -132,10 +133,12 @@ impl App {
 
     /// GPU draw list for one view (`cam` already scaled to physical pixels).
     pub fn underlay_frames(&self, kind: ViewKind, cam: &Camera2D, globe: &GlobeCamera, w: f32, h: f32) -> Vec<UnderlayFrame> {
-        let mut out = vec![];
+        // the relief as on a physical map: the sea's depths under the land,
+        // the land's tints over it (each with its hill shading)
+        let mut out = self.relief_frames(kind, cam, globe, w, h);
         // the terrain's hill shading, over the land, under the lines
         let opacity = self.doc.style.hillshade.clamp(0.0, 1.0);
-        if let Some(raster) = self.ul.current_terrain(&self.doc).filter(|_| opacity > 0.0) {
+        if let Some(raster) = self.ul.current_terrain(&self.doc).filter(|_| opacity > 0.0 && !self.relief_drawn()) {
             let georef = raster.source.georef();
             let size = [raster.image.w, raster.image.h];
             let uniform = match kind {

@@ -91,6 +91,12 @@ pub fn render(s: &Scene) -> String {
     }
     o.push_str("<g id=\"areas\" stroke=\"none\">\n");
     for (i, p) in s.polys.iter().enumerate() {
+        // the sea's depth tints, over the sea, under the coast bands and the land
+        if i == 1 {
+            if let Some(png) = s.under.as_ref().and_then(|px| png_bytes(s.width, s.height, px)) {
+                let _ = writeln!(o, r#"<image id="sea-depths" x="0" y="0" width="{}" height="{}" href="data:image/png;base64,{}"/>"#, s.width, s.height, STANDARD.encode(png));
+            }
+        }
         // the bands along the coasts: over the sea, under the land
         if i == 1 && !s.glow.is_empty() {
             // (kept to the sea's outline: none spill past the map's edge)

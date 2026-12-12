@@ -848,6 +848,10 @@ pub struct Style {
     /// How strongly the terrain's hill shading shows (0: not at all).
     #[serde(default = "default_hillshade")]
     pub hillshade: f32,
+    /// The terrain drawn as on a physical map (layered tints, natural
+    /// colours or climate classes; the sea's depths).
+    #[serde(default)]
+    pub relief: crate::relief::Relief,
 }
 
 fn default_hillshade() -> f32 {
@@ -932,6 +936,7 @@ impl Default for Style {
             coast_glow: default_glow(),
             coast_glow_width: 0.0,
             hillshade: default_hillshade(),
+            relief: Default::default(),
         }
     }
 }

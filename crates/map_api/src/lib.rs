@@ -18,6 +18,7 @@ mod edits;
 pub mod automation;
 pub mod guard;
 pub mod mcp;
+pub mod plugin;
 mod preview;
 mod queries;
 mod semantic;

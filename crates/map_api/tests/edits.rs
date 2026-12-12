@@ -148,3 +148,28 @@ fn a_world_sketched() {
     assert!(err && text.contains("不能画成"), "{text}");
     s.doc().topo.validate().unwrap();
 }
+
+/// A map drawn first, then given its geography and shown as a physical map.
+#[test]
+fn a_drawn_map_given_its_geography() {
+    let mut s = Session::new(map_core::sample::demo_world(), "示例世界");
+    let (faces, rivers) = (s.doc().topo.faces.len(), s.doc().rivers.len());
+    let r = call(&mut s, "edit_generate_geography", json!({"detail": "coarse", "rivers": 2, "climate": false}));
+    let made = &r["result"]["result"];
+    assert!(made["highest_m"].as_f64().unwrap() > 1000.0, "{r}");
+    assert!(made["deepest_m"].as_f64().unwrap() < -1000.0, "{r}");
+    assert_eq!(made["style"], "hypsometric");
+    let d = s.draft().unwrap();
+    assert!(d.terrain.is_some());
+    assert_eq!(d.topo.faces.len(), faces, "nothing drawn moved");
+    assert!(d.rivers.len() >= rivers);
+    let r = call(&mut s, "edit_set_relief", json!({"mode": "climate", "opacity": 0.6, "sea": false}));
+    assert_eq!(r["result"]["result"]["mode"], "climate", "{r}");
+    assert!(!s.draft().unwrap().style.relief.sea);
+    let (_, err) = map_api::mcp::call(&mut s, "edit_set_relief", &json!({"mode": "rainbow"}));
+    assert!(err, "an unknown colouring is refused");
+    // nothing to fit on an empty globe
+    let mut empty = Session::new(map_core::Document::new("空", 6371.0), "空");
+    let (_, err) = map_api::mcp::call(&mut empty, "edit_generate_geography", &json!({}));
+    assert!(err);
+}

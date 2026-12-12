@@ -74,7 +74,19 @@ Projects are `.atlas` files. Each save keeps the file it replaces as `.atlas.bak
 
 `atlas-query.exe` queries a project from the command line (JSON); `atlas-mcp.exe` is an MCP server for AI clients. The in-app AI panel (when configured) works on a draft that is previewed before it is applied.
 
+**Plugins** (Tools → Plugins…) add commands, shortcuts, menu entries, map styles and commands that run by themselves when a map is opened or saved.
+
+- **Installing.** *Install plugin…* copies a plugin into the plugin folder beside the preferences. *Open once…* uses one for this session only.
+- **Risk and conflicts.** Each plugin shows its risk (low, medium, high, critical) with the reasons, its permissions and a fingerprint of its files. Plugins are checked against each other and the program: duplicates, versions, missing dependencies, declared conflicts, shortcuts or menu entries used twice, and automatic runs that change the same part of the map.
+- **Permission.** A plugin that runs an external program, or runs by itself, must first be allowed. It must be allowed again whenever its files change.
+- **Drafts.** Commands make a draft in the background, with progress and a Cancel button. Nothing changes until *Apply to the map*, which is one undo step. Changes proposed by automatic runs wait in the window for a decision.
+- **Command line.** `atlas-script --plugin-check` runs the same checks, and `atlas-script --plugin … --command …` runs a command.
+
+The developer manual (in Chinese) is [PLUGINS.md](PLUGINS.md).
+
 ## 13. Planetary environment and climate
+
+**Tools → Make geography…** (also on the studio's Environment page, in the Style panel and the command palette) gives a map that is already drawn its physical geography, without adding land or moving any shape: heights for the land (continents rising inland, mountain belts inside some open-ocean coasts and in the interior, peaks on small islands, then carved into branching valleys by river erosion), the sea floor (shelf, slope, abyssal plain, trenches and mid-ocean ridges), optionally the main rivers of large basins that have none drawn, and the climate on the new ground. Peak and volcano symbols, lines drawn with peaks along them and hatched areas named as mountains or plateaus become high ground; each river drawn gets a valley running downhill to the sea. It runs in the background and lands as one undoable step. **Relief colours** show the result as on a standard physical map: height tints (green lowlands to white summits, the sea in blues by depth), natural colours (ground cover from each place's climate at its own height) or Köppen climate classes, with a key in the map's corner and in PNG, SVG and PDF exports.
 
 Open **Tools → Planetary environment and climate…**, then select **运行模拟** to calculate one reference or **实时更新** to update it as the geography changes. The climate panel uses Chinese labels. It includes month and season selectors, a point inspector, editable and lockable fields, saved scenarios and PNG/CSV export. Visible climate overlays are included in map exports. Layers include the Köppen–Geiger classification (30 classes). Temperatures come from a seasonal energy balance in which land warms and cools faster than the sea, and rain from a water-vapour budget, so a world without open water gets no rain. The physical grid has 96 × 48 cells (3.75 degrees). Projects with climate data require a reader supporting file format 2. [Climate guide in Chinese](CLIMATE.md)
 

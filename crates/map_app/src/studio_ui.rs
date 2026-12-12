@@ -917,10 +917,15 @@ impl App {
     fn studio_map(&mut self, ui: &mut egui::Ui) {
         if self.land_move.active || self.tool != Tool::Select || self.studio.page != Page::Map {
             egui::Panel::top("studio-context").show(ui, |ui| {
-                if self.studio.page == Page::Environment
-                    && ui.button(tr("行星环境与气候…")).clicked()
-                {
-                    self.run(Act::Climate);
+                if self.studio.page == Page::Environment {
+                    ui.horizontal(|ui| {
+                        if ui.button(tr("生成地理…")).on_hover_text(tr("为已经画好的地图生成地形、海底、河流与气候：海岸、国界与已画的河流都不移动；按标准地图分层设色。")).clicked() {
+                            self.run(Act::Geography);
+                        }
+                        if ui.button(tr("行星环境与气候…")).clicked() {
+                            self.run(Act::Climate);
+                        }
+                    });
                 }
                 if self.studio.page == Page::History {
                     ui.horizontal_wrapped(|ui| {

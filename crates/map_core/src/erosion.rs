@@ -32,22 +32,24 @@ pub struct Globe {
 }
 
 impl Globe {
-    fn lat(&self, j: usize) -> f64 {
+    pub(crate) fn lat(&self, j: usize) -> f64 {
         90.0 - (j as f64 + 0.5) * 180.0 / self.h as f64
     }
     /// Metres east–west across a cell of row `j`, and north–south.
-    fn steps(&self, j: usize) -> (f64, f64) {
+    pub(crate) fn steps(&self, j: usize) -> (f64, f64) {
         let dy = std::f64::consts::PI * self.radius_m / self.h as f64;
         let dx = std::f64::consts::TAU * self.radius_m * self.lat(j).to_radians().cos().max(1e-6) / self.w as f64;
         (dx, dy)
     }
-    fn area(&self, c: usize) -> f64 {
+    pub(crate) fn area(&self, c: usize) -> f64 {
         let (dx, dy) = self.steps(c / self.w);
         dx * dy
     }
     /// The eight neighbours, with the distance to each (metres); across
-    /// the antimeridian, not past the poles.
-    fn around(&self, c: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+    /// the antimeridian, not past the poles. (The reference for [`Ring`],
+    /// which the work uses.)
+    #[cfg(test)]
+    pub(crate) fn around(&self, c: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
         let (w, h) = (self.w as i64, self.h as i64);
         let (i, j) = ((c % self.w) as i64, (c / self.w) as i64);
         let (dx, dy) = self.steps(c / self.w);
@@ -63,6 +65,63 @@ impl Globe {
     }
 }
 
+/// The eight directions, in the order [`Globe::around`] gives them.
+const DIRS: [(i64, i64); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+
+/// A place's neighbours, the distances to them and its area, worked out
+/// once per row of the [`Globe`]: no cosine and eight square roots at
+/// every step.
+pub(crate) struct Ring {
+    w: usize,
+    h: usize,
+    dist: Vec<[f64; 8]>,
+    area: Vec<f64>,
+}
+
+impl Ring {
+    pub(crate) fn new(g: &Globe) -> Self {
+        let dist = (0..g.h)
+            .map(|j| {
+                let (dx, dy) = g.steps(j);
+                DIRS.map(|(di, dj)| ((di as f64 * dx).powi(2) + (dj as f64 * dy).powi(2)).sqrt())
+            })
+            .collect();
+        let area = (0..g.h).map(|j| {
+            let (dx, dy) = g.steps(j);
+            dx * dy
+        });
+        Self { w: g.w, h: g.h, dist, area: area.collect() }
+    }
+
+    #[inline]
+    pub(crate) fn area(&self, c: usize) -> f64 {
+        self.area[c / self.w]
+    }
+
+    /// The eight neighbours, with the distance to each (metres); across
+    /// the antimeridian, not past the poles.
+    #[inline]
+    pub(crate) fn around(&self, c: usize) -> impl Iterator<Item = (usize, f64)> + '_ {
+        let (w, h) = (self.w as i64, self.h as i64);
+        let (i, j) = ((c % self.w) as i64, (c / self.w) as i64);
+        let row = &self.dist[j as usize];
+        DIRS.iter().zip(row.iter()).filter_map(move |(&(di, dj), &d)| {
+            let jj = j + dj;
+            if jj < 0 || jj >= h {
+                return None;
+            }
+            let ii = (i + di).rem_euclid(w);
+            Some(((jj * w + ii) as usize, d))
+        })
+    }
+
+    /// The distance from a place to its neighbour (1 when not one).
+    #[inline]
+    pub(crate) fn step(&self, c: usize, x: usize) -> f64 {
+        self.around(c).find(|(y, _)| *y == x).map_or(1.0, |v| v.1)
+    }
+}
+
 /// How hard the land is carved.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spec {
@@ -73,11 +132,14 @@ pub struct Spec {
     pub iterations: usize,
     /// 0 keeps the relief as it was, 1 replaces it by the carved one.
     pub strength: f64,
+    /// Work out the report's concavity, Hack's exponent and heights (two
+    /// more passes over the drainage; off when only the heights are wanted).
+    pub measure: bool,
 }
 
 impl Default for Spec {
     fn default() -> Self {
-        Spec { m: 0.45, iterations: 10, strength: 0.75 }
+        Spec { m: 0.45, iterations: 10, strength: 0.75, measure: true }
     }
 }
 
@@ -104,46 +166,59 @@ pub struct Report {
 /// Places draining at least this many cells count as channels.
 pub const CHANNEL_CELLS: f64 = 8.0;
 
-/// A height in a priority queue.
-#[derive(PartialEq)]
-struct Key(f64);
-impl Eq for Key {}
-impl PartialOrd for Key {
-    fn partial_cmp(&self, o: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(o))
-    }
-}
-impl Ord for Key {
-    fn cmp(&self, o: &Self) -> std::cmp::Ordering {
-        self.0.total_cmp(&o.0)
-    }
-}
-
 /// Where each land place drains (its steepest lower neighbour on the
 /// surface with depressions filled; `usize::MAX` for the sea) and the land
 /// in order from the sea upwards.
-fn routing(g: &Globe, z: &[f64], land: &[bool]) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
+pub(crate) fn routing(g: &Globe, z: &[f64], land: &[bool]) -> (Vec<usize>, Vec<usize>, Vec<f64>) {
     let n = g.w * g.h;
-    let mut fill: Vec<f64> = (0..n).map(|c| if land[c] { z[c] } else { 0.0 }).collect();
+    let ring = Ring::new(g);
+    let mut fill: Vec<f64> = (0..n).map(|c| if land[c] { z[c].max(0.0) } else { 0.0 }).collect();
+    // no pits (every land place has a lower neighbour, or the sea, beside
+    // it, as the steady state always has): nothing to fill, and the way
+    // down is the steepest one (worked out in parallel)
+    let steepest = |c: usize| {
+        let mut best = (0.0, usize::MAX);
+        for (x, d) in ring.around(c) {
+            let s = (fill[c] - fill[x]) / d;
+            if s > best.0 {
+                best = (s, x);
+            }
+        }
+        best.1
+    };
+    let down: Vec<usize> = crate::geogen::par_map(g.w, g.h, |c| if land[c] { steepest(c) } else { usize::MAX });
+    // (a place with no way down is a mouth only on the coast, at sea level)
+    if (0..n).all(|c| !land[c] || down[c] != usize::MAX || (fill[c] <= 0.0 && ring.around(c).any(|(x, _)| !land[x]))) {
+        let count = land.iter().filter(|l| **l).count();
+        let order = downstream_first(&down, land, count);
+        if order.len() == count {
+            return (down, order, fill);
+        }
+    }
+    drop(down);
     let mut seen: Vec<bool> = land.iter().map(|l| !l).collect();
-    let mut heap: BinaryHeap<(Reverse<Key>, usize)> = BinaryHeap::new();
+    // (the height, as an f32's bits, and the place in one number; each
+    // place goes in once, so its exact height is read back from `fill`)
+    let key = |h: f64, c: usize| Reverse(((h as f32).to_bits() as u64) << 32 | c as u64);
+    let mut heap: BinaryHeap<Reverse<u64>> = BinaryHeap::new();
     // the coast first
     for c in 0..n {
-        if land[c] && g.around(c).any(|(x, _)| !land[x]) {
+        if land[c] && ring.around(c).any(|(x, _)| !land[x]) {
             seen[c] = true;
-            fill[c] = fill[c].max(0.0);
-            heap.push((Reverse(Key(fill[c])), c));
+            heap.push(key(fill[c], c));
         }
     }
     let mut order = Vec::with_capacity(n);
-    while let Some((Reverse(Key(h)), c)) = heap.pop() {
+    while let Some(Reverse(k)) = heap.pop() {
+        let c = (k & 0xffff_ffff) as usize;
+        let h = fill[c];
         order.push(c);
-        for (x, _) in g.around(c) {
+        for (x, _) in ring.around(c) {
             if !seen[x] {
                 seen[x] = true;
                 // a small rise across a filled depression, so it drains
                 fill[x] = fill[x].max(h + 1e-3);
-                heap.push((Reverse(Key(fill[x])), x));
+                heap.push(key(fill[x], x));
             }
         }
     }
@@ -152,7 +227,7 @@ fn routing(g: &Globe, z: &[f64], land: &[bool]) -> (Vec<usize>, Vec<usize>, Vec<
     let mut down = vec![usize::MAX; n];
     for &c in &order {
         let mut best = (0.0, usize::MAX);
-        for (x, d) in g.around(c) {
+        for (x, d) in ring.around(c) {
             let s = (fill[c] - fill[x]) / d;
             if s > best.0 {
                 best = (s, x);
@@ -160,15 +235,52 @@ fn routing(g: &Globe, z: &[f64], land: &[bool]) -> (Vec<usize>, Vec<usize>, Vec<
         }
         down[c] = best.1;
     }
-    // the order the flood reached them is not quite from low to high once
-    // the steepest neighbour is taken: sort by the filled height
-    order.sort_by(|a, b| fill[*a].total_cmp(&fill[*b]));
+    // the order the flood reached them is not quite downstream-first once
+    // the steepest neighbour is taken: walk the drainage tree from its
+    // mouths instead (each place after the one it drains to; no sort)
+    let order = downstream_first(&down, land, order.len());
     (down, order, fill)
 }
 
+/// The land places, each after the one it drains to: breadth first from
+/// the mouths up the tree that `down` makes.
+fn downstream_first(down: &[usize], land: &[bool], count: usize) -> Vec<usize> {
+    let n = down.len();
+    // who drains into each place, packed (counts, then offsets)
+    let mut start = vec![0u32; n + 1];
+    for c in 0..n {
+        let r = down[c];
+        if land[c] && r != usize::MAX && land[r] {
+            start[r + 1] += 1;
+        }
+    }
+    for c in 0..n {
+        start[c + 1] += start[c];
+    }
+    let mut fill = start.clone();
+    let mut donors = vec![0u32; start[n] as usize];
+    for c in 0..n {
+        let r = down[c];
+        if land[c] && r != usize::MAX && land[r] {
+            donors[fill[r] as usize] = c as u32;
+            fill[r] += 1;
+        }
+    }
+    let mut order = Vec::with_capacity(count);
+    order.extend((0..n).filter(|&c| land[c] && (down[c] == usize::MAX || !land[down[c]])));
+    let mut i = 0;
+    while i < order.len() {
+        let c = order[i];
+        i += 1;
+        order.extend(donors[start[c] as usize..start[c + 1] as usize].iter().map(|d| *d as usize));
+    }
+    order
+}
+
 /// Drainage area of each place (m²), its own cell included.
-fn areas(g: &Globe, down: &[usize], order: &[usize], land: &[bool]) -> Vec<f64> {
-    let mut a: Vec<f64> = (0..down.len()).map(|c| if land[c] { g.area(c) } else { 0.0 }).collect();
+pub(crate) fn areas(g: &Globe, down: &[usize], order: &[usize], land: &[bool]) -> Vec<f64> {
+    let ring = Ring::new(g);
+    let mut a: Vec<f64> = (0..down.len()).map(|c| if land[c] { ring.area(c) } else { 0.0 }).collect();
     for &c in order.iter().rev() {
         let r = down[c];
         if r != usize::MAX && land[r] {
@@ -216,11 +328,12 @@ pub fn hack(g: &Globe, z: &[f64], land: &[bool]) -> Option<f64> {
     let (down, order, _) = routing(g, z, land);
     let a = areas(g, &down, &order, land);
     let cell = g.area(g.w * g.h / 2);
+    let ring = Ring::new(g);
     let mut len: Vec<f64> = (0..down.len()).map(|c| if land[c] { g.area(c).sqrt() * 0.5 } else { 0.0 }).collect();
     for &c in order.iter().rev() {
         let r = down[c];
         if r != usize::MAX && land[r] {
-            let d = g.around(c).find(|(x, _)| *x == r).map_or(0.0, |x| x.1);
+            let d = ring.around(c).find(|(x, _)| *x == r).map_or(0.0, |x| x.1);
             len[r] = len[r].max(len[c] + d);
         }
     }
@@ -234,13 +347,14 @@ pub fn concavity(g: &Globe, z: &[f64], land: &[bool]) -> Option<f64> {
     let (down, order, _) = routing(g, z, land);
     let a = areas(g, &down, &order, land);
     let cell = g.area(g.w * g.h / 2);
+    let ring = Ring::new(g);
     let mut pts: Vec<(f64, f64)> = Vec::new();
     for &c in &order {
         let r = down[c];
         if !land[c] || r == usize::MAX || a[c] < CHANNEL_CELLS * cell {
             continue;
         }
-        let d = g.around(c).find(|(x, _)| *x == r).map(|x| x.1)?;
+        let d = ring.around(c).find(|(x, _)| *x == r).map(|x| x.1)?;
         let s = (z[c] - if land[r] { z[r] } else { 0.0 }) / d;
         if s > 0.0 {
             pts.push((a[c].ln(), s.ln()));
@@ -256,8 +370,9 @@ pub fn carve(g: &Globe, z: &mut [f64], land: &[bool], uplift: &[f64], spec: &Spe
     let t0 = std::time::Instant::now();
     let n = g.w * g.h;
     assert!(z.len() == n && land.len() == n && uplift.len() == n);
-    let before = mean_median(z, land, g);
+    let before = if spec.measure { mean_median(z, land, g) } else { [0.0; 2] };
     let peak = (0..n).filter(|c| land[*c]).map(|c| z[c]).fold(0.0, f64::max);
+    let ring = Ring::new(g);
     let mut rep = Report { before, ..Default::default() };
     if peak <= 0.0 || spec.strength <= 0.0 {
         rep.after = before;
@@ -268,18 +383,24 @@ pub fn carve(g: &Globe, z: &mut [f64], land: &[bool], uplift: &[f64], spec: &Spe
     for it in 0..spec.iterations.max(1) {
         let (down, order, _) = routing(g, &ss, land);
         let a = areas(g, &down, &order, land);
-        // the steady state, from the sea upwards (K = 1: the scale is set below)
-        let mut next = ss.clone();
-        for &c in &order {
+        // the steady state, from the sea upwards (K = 1: the scale is set
+        // below): each place's rise above where it drains, in parallel, then
+        // added up the network
+        let rise: Vec<f64> = crate::geogen::par_map(g.w, g.h, |c| {
             if !land[c] {
-                continue;
+                return 0.0;
             }
-            let r = down[c];
-            let (base, d) = match r {
-                usize::MAX => (0.0, g.steps(c / g.w).1),
-                r => (if land[r] { next[r] } else { 0.0 }, g.around(c).find(|(x, _)| *x == r).map_or(1.0, |x| x.1)),
+            let d = match down[c] {
+                usize::MAX => g.steps(c / g.w).1,
+                r => ring.step(c, r),
             };
-            next[c] = base + uplift[c].max(0.0) * d / a[c].powf(spec.m);
+            uplift[c].max(0.0) * d / a[c].powf(spec.m)
+        });
+        let mut next = ss;
+        for &c in &order {
+            let r = down[c];
+            let base = if r != usize::MAX && land[r] { next[r] } else { 0.0 };
+            next[c] = base + rise[c];
         }
         ss = next;
         rep.iterations = it + 1;
@@ -293,8 +414,8 @@ pub fn carve(g: &Globe, z: &mut [f64], land: &[bool], uplift: &[f64], spec: &Spe
     }
     // the highest ground keeps its height (the top thousandth of the land)
     let mut tops: Vec<f64> = (0..n).filter(|c| land[*c]).map(|c| ss[c]).collect();
-    tops.sort_by(|a, b| a.total_cmp(b));
-    let top = tops[((tops.len() as f64 * 0.999) as usize).min(tops.len() - 1)].max(1e-12);
+    let rank = ((tops.len() as f64 * 0.999) as usize).min(tops.len() - 1);
+    let top = tops.select_nth_unstable_by(rank, |a, b| a.total_cmp(b)).1.max(1e-12);
     let k = peak / top;
     let s = spec.strength.clamp(0.0, 1.0);
     for c in 0..n {
@@ -302,9 +423,11 @@ pub fn carve(g: &Globe, z: &mut [f64], land: &[bool], uplift: &[f64], spec: &Spe
             z[c] = ((1.0 - s) * z[c] + s * (ss[c] * k).min(peak * 1.2)).max(1.0);
         }
     }
-    rep.after = mean_median(z, land, g);
-    rep.concavity = concavity(g, z, land);
-    rep.hack = hack(g, z, land);
+    if spec.measure {
+        rep.after = mean_median(z, land, g);
+        rep.concavity = concavity(g, z, land);
+        rep.hack = hack(g, z, land);
+    }
     rep.ms = t0.elapsed().as_secs_f64() * 1000.0;
     rep
 }
@@ -377,7 +500,7 @@ mod tests {
         let (mut z, land, _) = continent(&g);
         let up: Vec<f64> = land.iter().map(|l| if *l { 1.0 } else { 0.0 }).collect();
         for m in [0.4, 0.5] {
-            let rep = carve(&g, &mut z, &land, &up, &Spec { m, strength: 1.0, iterations: 12 });
+            let rep = carve(&g, &mut z, &land, &up, &Spec { m, strength: 1.0, iterations: 12, measure: true });
             let theta = rep.concavity.unwrap();
             assert!((theta - m).abs() < 0.03, "m = {m}, θ = {theta}");
         }
@@ -390,5 +513,21 @@ mod tests {
         let z0 = z.clone();
         carve(&g, &mut z, &land, &up, &Spec { strength: 0.0, ..Spec::default() });
         assert_eq!(z, z0);
+    }
+
+    #[test]
+    fn the_table_of_neighbours_is_the_globe_s() {
+        let g = Globe { w: 36, h: 18, radius_m: 6.371e6 };
+        let ring = Ring::new(&g);
+        for c in 0..g.w * g.h {
+            let a: Vec<(usize, f64)> = g.around(c).collect();
+            let b: Vec<(usize, f64)> = ring.around(c).collect();
+            assert_eq!(a.len(), b.len());
+            for ((x, d), (y, e)) in a.iter().zip(&b) {
+                assert_eq!(x, y);
+                assert!((d - e).abs() < 1e-6 * d, "{d} {e}");
+            }
+            assert!((g.area(c) - ring.area(c)).abs() < 1e-6 * g.area(c));
+        }
     }
 }

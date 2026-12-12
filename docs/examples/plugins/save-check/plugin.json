@@ -1,0 +1,13 @@
+{
+  "schema": 2,
+  "id": "example.save-check",
+  "name": "保存后检查",
+  "version": "1.0.0",
+  "description": "每次保存后运行一次地图检查，把发现的问题列在插件窗口里。示例：只读的钩子。",
+  "author": "Atlas Forge 示例",
+  "permissions": ["hooks"],
+  "commands": [
+    {"id": "check", "label": "检查地图", "description": "运行内置的地图检查与合理性检查。", "requests": [{"op": "checks.run", "args": {"plausibility": {}}}]}
+  ],
+  "hooks": [{"event": "save", "command": "check"}]
+}

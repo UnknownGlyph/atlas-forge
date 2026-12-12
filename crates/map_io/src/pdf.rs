@@ -276,6 +276,10 @@ fn draw_map(page: &mut Page, s: &Scene, fallback: &[Face], shade: bool) {
     // the sea, the bands along the coasts (kept to the sea), the land
     if let Some(sea) = s.polys.first() {
         page.fill(&sea.rings, sea.fill);
+        // the sea's depth tints (an image; its first row at the top)
+        if shade && s.under.is_some() {
+            let _ = writeln!(page.ops, "q {w:.2} 0 0 -{h:.2} 0 {h:.2} cm /Under Do Q");
+        }
         if !s.glow.is_empty() {
             page.ops.push_str("q\n");
             for r in sea.rings.iter().filter(|r| r.len() >= 3) {
@@ -408,18 +412,26 @@ pub fn render(s: &Scene, font: Option<&[u8]>) -> Vec<u8> {
     };
     obj(&mut out, b"<< /Type /Catalog /Pages 2 0 R >>");
     obj(&mut out, b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    // the shading, when there is one: objects 6 (colour) and 7 (its alpha)
-    let xobj = if s.shade.is_some() { " /XObject << /Shade 6 0 R >>" } else { "" };
+    // the pictures, each as an image and its alpha: the shading (objects 6
+    // and 7) and the sea's depths (the next two)
+    let pictures: Vec<(&str, &Vec<u8>)> = [("Shade", s.shade.as_ref()), ("Under", s.under.as_ref())].into_iter().filter_map(|(n, p)| p.map(|p| (n, p))).collect();
+    let xobj = if pictures.is_empty() {
+        String::new()
+    } else {
+        let names: String = pictures.iter().enumerate().map(|(i, (n, _))| format!("/{n} {} 0 R ", 6 + 2 * i)).collect();
+        format!(" /XObject << {names}>>")
+    };
     obj(&mut out, format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.2} {:.2}] /Resources << /ExtGState << {gs}>>{xobj} >> /Contents 4 0 R >>", w * PT, h * PT).as_bytes());
     let mut stream = format!("<< /Length {} /Filter /FlateDecode >>\nstream\n", content.len()).into_bytes();
     stream.extend_from_slice(&content);
     stream.extend_from_slice(b"\nendstream");
     obj(&mut out, &stream);
     obj(&mut out, format!("<< /Producer (Atlas Forge) /Title {} >>", utf16_hex(if s.title.is_empty() { "地图" } else { &s.title })).as_bytes());
-    if let Some(px) = &s.shade {
+    for (i, (_, px)) in pictures.iter().enumerate() {
         let rgb: Vec<u8> = px.as_chunks::<4>().0.iter().flat_map(|c| [c[0], c[1], c[2]]).collect();
         let alpha: Vec<u8> = px.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
-        for (body, extra, cs) in [(rgb, " /SMask 7 0 R", "/DeviceRGB"), (alpha, "", "/DeviceGray")] {
+        let smask = format!(" /SMask {} 0 R", 7 + 2 * i);
+        for (body, extra, cs) in [(rgb, smask.as_str(), "/DeviceRGB"), (alpha, "", "/DeviceGray")] {
             let z = miniz_oxide::deflate::compress_to_vec_zlib(&body, 6);
             let mut img = format!("<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace {cs} /BitsPerComponent 8 /Filter /FlateDecode /Length {}{extra} >>\nstream\n", s.width, s.height, z.len()).into_bytes();
             img.extend_from_slice(&z);

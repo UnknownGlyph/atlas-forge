@@ -11,6 +11,7 @@ mod close_view;
 mod urban_ui;
 mod lasso_ui;
 mod sketch_ui;
+mod geography_ui;
 mod plausibility_ui;
 mod annotation_ui;
 mod area_ui;
